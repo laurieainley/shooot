@@ -3,8 +3,9 @@
 // plus encoder-made graphics GOPs, or footage of several files) carries several VPS/SPS/PPS under one hvc1/avc1 entry,
 // so Apple fails on every GOP whose sets differ from that entry. The standard fix is one sample entry per distinct set
 // of parameter sets, with `stsc` pointing each chunk to its entry (a new entry always starts a new chunk, and entries
-// only change at sync samples). This rewrites the `moov` of a finished MP4 (written with the moov last, as Shooot does)
-// without touching `mdat`: only the key frames' first bytes are read.
+// only change at sync samples). Renders build that `moov` as it is written (`splitMoov`, with the key frames' sets recorded
+// as packets are added: `KeyFrameLog`), so the output is never rewritten; `splitSampleEntries` does the same for a finished
+// MP4 with the moov last, reading only the key frames' first bytes.
 import { nalType } from './nal'
 
 export type ByteSource = { size: number; read: (start: number, end: number) => Promise<Uint8Array> }
@@ -173,26 +174,15 @@ function buildAvcC(sets: Map<number, Uint8Array[]>, lengthMinus1: number, templa
 
 type Table = { first: number[]; count: number[]; offset: number[] }
 
-/**
- * The finished MP4's `moov` with one sample entry per distinct set of parameter sets among the video key frames, or null
- * when nothing has to change (one set, no in-band sets, no video, fragmented, or the moov is not the last box).
- */
-export async function splitSampleEntries(src: ByteSource): Promise<SplitResult | null> {
-    // Top-level boxes: ftyp, mdat, moov last.
-    let moov: Box | null = null
-    for (let o = 0; o + 8 <= src.size;) {
-        const head = await src.read(o, Math.min(o + 16, src.size))
-        let size = u32(head, 0)
-        if (size === 1) size = u64(head, 8); else if (size === 0) size = src.size - o
-        const type = fourcc(head, 4)
-        if (size < 8) return null
-        if (type === 'moof') return null
-        if (type === 'moov') moov = { type, start: o, end: o + size, header: u32(head, 0) === 1 ? 16 : 8 }
-        o += size
-    }
-    if (!moov || moov.end !== src.size) return null
-    const buf = await src.read(moov.start, moov.end)
-    const trak = boxes(buf, moov.header, buf.length).filter((b) => b.type === 'trak').find((t) => {
+/** In-band VPS/SPS/PPS (or SPS/PPS) of one key frame, by NAL type. */
+export type ParamSets = Map<number, Uint8Array[]>
+
+/** How far into a key frame its in-band parameter sets are looked for. */
+const KEY_PREFIX = 8192
+
+/** The video track's tables in a `moov` (the whole box, `header` bytes of box header). */
+function parseMoov(buf: Uint8Array, header: number) {
+    const trak = boxes(buf, header, buf.length).filter((b) => b.type === 'trak').find((t) => {
         const path = (b: Box, ...names: string[]): Box | undefined => names.reduce<Box | undefined>((cur, n) => cur && boxes(buf, cur.start + cur.header, cur.end).find((c) => c.type === n), b)
         const hdlr = path(t, 'mdia', 'hdlr')
         return !!hdlr && fourcc(buf, hdlr.start + hdlr.header + 8) === 'vide'
@@ -216,10 +206,6 @@ export async function splitSampleEntries(src: ByteSource): Promise<SplitResult |
     if (!cfg) return null
     const record = buf.subarray(body(cfg), cfg.end)
     const lengthMinus1 = record[hevc ? 21 : 4] & 3
-    const ls = lengthMinus1 + 1
-    const types = hevc ? HEVC_TYPES : AVC_TYPES
-    const own = recordSets(record, hevc)
-    const ownSig = signature(own, types)
 
     // Sample and chunk tables.
     const nSamples = u32(buf, body(stsz) + 8)
@@ -242,28 +228,116 @@ export async function splitSampleEntries(src: ByteSource): Promise<SplitResult |
         }
         if (sample !== nSamples) return null
     }
+    /** File position of a sample. */
+    const samplePos = (s: number): number => {
+        let lo = 0, hi = table.first.length - 1
+        while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (table.first[mid] <= s) lo = mid; else hi = mid - 1 }
+        return table.offset[lo] + sumSizes(sizeOf, table.first[lo], s)
+    }
+    return { buf, header, kids, trak, mdia, minf, stbl, stsd, stsc, stco, entry, entryKids, cfg, record, hevc, lengthMinus1, sizeOf, sync, table, samplePos }
+}
+type Parsed = NonNullable<ReturnType<typeof parseMoov>>
 
+/**
+ * The finished MP4's `moov` with one sample entry per distinct set of parameter sets among the video key frames, or null
+ * when nothing has to change (one set, no in-band sets, no video, fragmented, or the moov is not the last box).
+ * Reads the file (top-level box headers, the moov and the first bytes of each key frame); renders use `splitMoov` instead.
+ */
+export async function splitSampleEntries(src: ByteSource): Promise<SplitResult | null> {
+    // Top-level boxes: ftyp, mdat, moov last.
+    let moov: Box | null = null
+    for (let o = 0; o + 8 <= src.size;) {
+        const head = await src.read(o, Math.min(o + 16, src.size))
+        let size = u32(head, 0)
+        if (size === 1) size = u64(head, 8); else if (size === 0) size = src.size - o
+        const type = fourcc(head, 4)
+        if (size < 8) return null
+        if (type === 'moof') return null
+        if (type === 'moov') moov = { type, start: o, end: o + size, header: u32(head, 0) === 1 ? 16 : 8 }
+        o += size
+    }
+    if (!moov || moov.end !== src.size) return null
+    const p = parseMoov(await src.read(moov.start, moov.end), moov.header)
+    if (!p) return null
     // Key frames: the parameter sets each one carries (the first bytes hold them).
+    const keySets: (ParamSets | null)[] = []
+    for (let i = 0; i < p.sync.length; i += 64) {
+        const reads = await Promise.all(p.sync.slice(i, i + 64).map((s) => { const at = p.samplePos(s); return src.read(at, Math.min(src.size, at + KEY_PREFIX)) }))
+        for (const data of reads) keySets.push(inbandSets(data, p.hevc, p.lengthMinus1 + 1))
+    }
+    return split(p, moov.start, keySets)
+}
+
+/**
+ * The in-band parameter sets of a video track's key frames, recorded as the packets are added to the output (so the moov can
+ * be split as it is written, without reading the file back). Distinct sets are kept once.
+ */
+export class KeyFrameLog {
+    readonly hevc: boolean
+    /** NAL length size of the samples, from the decoder config's record; null until known. */
+    lengthSize: number | null = null
+    /** Set when a key frame came before its length size was known (Annex B input): the log cannot be used. */
+    broken = false
+    private readonly frames: number[] = []
+    private readonly distinct: ParamSets[] = []
+    private readonly index = new Map<string, number>()
+
+    constructor(hevc: boolean) { this.hevc = hevc }
+
+    /** One video packet, in the order they are added (only key frames are kept). */
+    add(data: Uint8Array, key: boolean, description?: AllowSharedBufferSource): void {
+        if (description && this.lengthSize === null) {
+            const d = description instanceof Uint8Array ? description : ArrayBuffer.isView(description) ? new Uint8Array(description.buffer, description.byteOffset, description.byteLength) : new Uint8Array(description)
+            this.lengthSize = (d[this.hevc ? 21 : 4] & 3) + 1
+        }
+        if (!key) return
+        if (this.lengthSize === null) { this.broken = true; return }
+        const sets = inbandSets(data.subarray(0, KEY_PREFIX), this.hevc, this.lengthSize)
+        if (sets.size === 0) { this.frames.push(-1); return }
+        const sig = signature(sets, this.hevc ? HEVC_TYPES : AVC_TYPES)
+        let at = this.index.get(sig)
+        if (at === undefined) {
+            at = this.distinct.length
+            this.distinct.push(new Map([...sets].map(([t, list]) => [t, list.map((n) => n.slice())] as const)))
+            this.index.set(sig, at)
+        }
+        this.frames.push(at)
+    }
+
+    get keyFrames(): number { return this.frames.length }
+    sets(): (ParamSets | null)[] { return this.frames.map((i) => (i < 0 ? null : this.distinct[i])) }
+}
+
+/**
+ * `splitSampleEntries` for a `moov` on its way to disk (written at `moovStart`, the last box of the file), with the key frames'
+ * parameter sets recorded as they were added. Null when nothing has to change, or when the log does not match the moov.
+ */
+export function splitMoov(moov: Uint8Array, moovStart: number, log: KeyFrameLog): SplitResult | null {
+    if (moov.length < 8 || fourcc(moov, 4) !== 'moov') return null
+    const p = parseMoov(moov, u32(moov, 0) === 1 ? 16 : 8)
+    if (!p) return null
+    if (log.broken || log.hevc !== p.hevc || log.lengthSize !== p.lengthMinus1 + 1 || log.keyFrames !== p.sync.length) {
+        console.warn('Sample entries: the recorded key frames do not match the moov', { broken: log.broken, keyFrames: log.keyFrames, sync: p.sync.length })
+        return null
+    }
+    return split(p, moovStart, log.sets())
+}
+
+/** The split moov from a parsed one and each key frame's in-band sets (null: none), in key-frame order. */
+function split(p: Parsed, moovStart: number, keySets: (ParamSets | null)[]): SplitResult | null {
+    const { buf, kids, trak, mdia, minf, stbl, stsd, stsc, stco, entry, entryKids, cfg, record, hevc, lengthMinus1, sizeOf, sync, table } = p
+    const types = hevc ? HEVC_TYPES : AVC_TYPES
+    const own = recordSets(record, hevc)
+    const ownSig = signature(own, types)
     const sigs: (string | null)[] = []
     const merged = new Map<string, Map<number, Uint8Array[]>>()
-    const READ = 8192
-    for (let i = 0; i < sync.length; i += 64) {
-        const slice = sync.slice(i, i + 64)
-        const reads = await Promise.all(slice.map((s) => {
-            let lo = 0, hi = table.first.length - 1
-            while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (table.first[mid] <= s) lo = mid; else hi = mid - 1 }
-            const c = lo
-            return src.read(table.offset[c] + sumSizes(sizeOf, table.first[c], s), Math.min(src.size, table.offset[c] + sumSizes(sizeOf, table.first[c], s) + READ))
-        }))
-        for (const data of reads) {
-            const sets = inbandSets(data, hevc, ls)
-            if (sets.size === 0) { sigs.push(null); continue }
-            const all = new Map<number, Uint8Array[]>()
-            for (const ty of types) all.set(ty, sets.get(ty) ?? own.get(ty) ?? [])
-            const sig = signature(all, types)
-            merged.set(sig, all)
-            sigs.push(sig)
-        }
+    for (const sets of keySets) {
+        if (!sets || sets.size === 0) { sigs.push(null); continue }
+        const all = new Map<number, Uint8Array[]>()
+        for (const ty of types) all.set(ty, sets.get(ty) ?? own.get(ty) ?? [])
+        const sig = signature(all, types)
+        merged.set(sig, all)
+        sigs.push(sig)
     }
     // Entries in order of first use; the original entry is 0 and takes every sample without sets of its own.
     const order: string[] = [ownSig]
@@ -330,8 +404,8 @@ export async function splitSampleEntries(src: ByteSource): Promise<SplitResult |
     const newMinf = swap(minf, (c) => (c.start === stbl.start ? newStbl : null))
     const newMdia = swap(mdia, (c) => (c.start === minf.start ? newMinf : null))
     const newTrak = swap(trak, (c) => (c.start === mdia.start ? newMdia : null))
-    const newMoov = swap({ type: 'moov', start: 0, end: buf.length, header: moov.header }, (c) => (c.start === trak.start ? newTrak : null))
-    return { moovStart: moov.start, moov: newMoov, entries: used.length }
+    const newMoov = swap({ type: 'moov', start: 0, end: buf.length, header: p.header }, (c) => (c.start === trak.start ? newTrak : null))
+    return { moovStart, moov: newMoov, entries: used.length }
 }
 
 function sumSizes(sizeOf: (i: number) => number, from: number, to: number): number {

@@ -1,4 +1,4 @@
-import { EncodedAudioPacketSource, EncodedPacket, EncodedVideoPacketSource, Mp4OutputFormat, Output, type AudioCodec, type VideoCodec } from 'mediabunny'
+import { EncodedAudioPacketSource, EncodedPacket, Output, type AudioCodec, type VideoCodec } from 'mediabunny'
 import { makeTarget } from './sourceInput'
 import { abortable } from './abortable'
 import { readUnit, removeUnit, type JobKind } from './renderJob'
@@ -9,9 +9,9 @@ export type UnitInband = { params: (Uint8Array[] | null)[]; lengthSize: number }
 
 /** Writes the saved units of a journaled render into the MP4, deleting each log once it is copied. */
 export async function muxUnits(kind: JobKind, name: string, unitCount: number, videoCodec: VideoCodec, audioCodec: AudioCodec | null, video: VideoDecoderConfig, audio: AudioDecoderConfig | null, signal?: AbortSignal, into?: FileSystemFileHandle, inband?: UnitInband, note?: (text: string) => void): Promise<File | Blob> {
-    const { target, result, discard } = await makeTarget(name, into, note)
-    const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
-    const vOut = new EncodedVideoPacketSource(videoCodec)
+    const { target, format, videoSource, result, discard } = await makeTarget(name, into, note)
+    const output = new Output({ format, target })
+    const vOut = videoSource(videoCodec)
     output.addVideoTrack(vOut)
     const aOut = audio && audioCodec ? new EncodedAudioPacketSource(audioCodec) : null
     if (aOut) output.addAudioTrack(aOut)

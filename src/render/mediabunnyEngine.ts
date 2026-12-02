@@ -1,6 +1,6 @@
 import {
     EncodedAudioPacketSource, EncodedPacket, EncodedPacketSink,
-    EncodedVideoPacketSource, Mp4OutputFormat, Output,
+    EncodedVideoPacketSource, Output,
 } from 'mediabunny'
 import { openSource, makeTarget, OutputTargetError, type OpenSource } from './sourceInput'
 import { muxUnits } from './muxUnits'
@@ -272,9 +272,9 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
         let direct: { output: Output; vOut: EncodedVideoPacketSource; aOut: EncodedAudioPacketSource | null; result: () => Promise<File | Blob>; discard: () => Promise<void> } | null = null
         if (!journal) {
             if (opts.experiments?.targetFile) diag.note('Output: written straight to a file the user picked (no browser storage)')
-            const { target, result, discard } = await makeTarget(outputName, opts.experiments?.targetFile, (t) => diag.note(t))
-            const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
-            const vOut = new EncodedVideoPacketSource(first.video.codec!)
+            const { target, format, videoSource, result, discard } = await makeTarget(outputName, opts.experiments?.targetFile, (t) => diag.note(t))
+            const output = new Output({ format, target })
+            const vOut = videoSource(first.video.codec!)
             output.addVideoTrack(vOut)
             const aOut = hasAudio ? new EncodedAudioPacketSource(audioSource!.audio!.codec!) : null
             if (aOut) output.addAudioTrack(aOut)

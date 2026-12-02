@@ -1,12 +1,12 @@
 // Opening a source file and the output target, shared by the stream-copy engine and the re-encoding one.
 import {
-    ALL_FORMATS, BufferTarget, EncodedPacketSink, Input, StreamTarget,
-    type InputAudioTrack, type InputVideoTrack, type StreamTargetChunk, type Target,
+    ALL_FORMATS, BufferTarget, EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, StreamTarget,
+    type EncodedPacket, type InputAudioTrack, type InputVideoTrack, type StreamTargetChunk, type Target, type VideoCodec,
 } from 'mediabunny'
 import { clearOldOutputs, clearSavedParts, isStorageFull, storageFullMessage } from './storage'
 import { fileSource } from './fileSource'
 import { lengthSize } from './nal'
-import { splitSampleEntries, type ByteSource } from './sampleEntries'
+import { KeyFrameLog, splitMoov } from './sampleEntries'
 import type { RenderSource } from './types'
 
 export type OpenSource = {
@@ -39,29 +39,55 @@ export async function openSource(src: RenderSource): Promise<OpenSource> {
     return { input, video, audio: await input.getPrimaryAudioTrack(), endSec, config, nalLength }
 }
 
-const blobSource = (b: Blob): ByteSource => ({ size: b.size, read: async (s, e) => new Uint8Array(await b.slice(s, e).arrayBuffer()) })
-
-/** Gives a finished spliced MP4 one sample entry per distinct set of parameter sets (Apple players need that); a file that does not need it, or any failure, leaves it as written. */
-async function withSampleEntries(file: File, handle: FileSystemFileHandle): Promise<File> {
-    try {
-        if ((globalThis as { __noSplit?: boolean }).__noSplit) return file
-        const split = await splitSampleEntries(blobSource(file))
-        if (!split) return file
-        const w = await handle.createWritable({ keepExistingData: true })
-        try {
-            await w.seek(split.moovStart)
-            await w.write(split.moov)
-            await w.truncate(split.moovStart + split.moov.length)
-            await w.close()
-        } catch (e) { await w.abort().catch(() => undefined); throw e }
-        return await handle.getFile()
-    } catch (e) {
-        console.warn('Sample entries not split', e)
-        return file
+/** A video source that records each key frame's in-band parameter sets as it is added (for `splitMoov`). */
+class RecordingVideoSource extends EncodedVideoPacketSource {
+    private readonly log: KeyFrameLog
+    constructor(codec: VideoCodec, log: KeyFrameLog) { super(codec); this.log = log }
+    override add(packet: EncodedPacket, meta?: EncodedVideoChunkMetadata): Promise<void> {
+        this.log.add(packet.data, packet.type === 'key', meta?.decoderConfig?.description)
+        return super.add(packet, meta)
     }
 }
 
-export type OutputTarget = { target: Target; result: () => Promise<File | Blob>; discard: () => Promise<void> }
+/**
+ * Apple players need one sample entry per distinct set of parameter sets in a spliced MP4. Mediabunny writes the moov last
+ * (`fastStart: false`) and reports it through `onMoov` before any of its bytes leave the target; the moov that goes to
+ * disk is then the split one, built from it and the key frames recorded as they were added. No second pass over the file.
+ */
+function sampleEntryWriter() {
+    let moov: { start: number; data: Uint8Array } | null = null
+    let log: KeyFrameLog | null = null
+    const format = new Mp4OutputFormat({ fastStart: false, onMoov: (data, start) => { moov = { start, data: data.slice() } } })
+    const videoSource = (codec: VideoCodec): EncodedVideoPacketSource => {
+        if (codec !== 'hevc' && codec !== 'avc') return new EncodedVideoPacketSource(codec)
+        log = new KeyFrameLog(codec === 'hevc')
+        return new RecordingVideoSource(codec, log)
+    }
+    /** Where the moov starts once mediabunny has written it (null before). */
+    const moovStart = (): number | null => moov?.start ?? null
+    /** The moov to write (split, or as muxed when nothing has to change or splitting fails), and whether it changed. */
+    const finalMoov = (): { start: number; data: Uint8Array; split: boolean } | null => {
+        if (!moov) return null
+        try {
+            const r = log && !(globalThis as { __noSplit?: boolean }).__noSplit ? splitMoov(moov.data, moov.start, log) : null
+            if (r) return { start: moov.start, data: r.moov, split: true }
+        } catch (e) { console.warn('Sample entries not split', e) }
+        return { ...moov, split: false }
+    }
+    return { format, videoSource, moovStart, finalMoov }
+}
+
+/**
+ * The output to mux into: use `format` and make the video track's source with `videoSource`, so the moov gets its Apple
+ * sample entries as it is written.
+ */
+export type OutputTarget = {
+    target: Target
+    format: Mp4OutputFormat
+    videoSource: (codec: VideoCodec) => EncodedVideoPacketSource
+    result: () => Promise<File | Blob>
+    discard: () => Promise<void>
+}
 
 /** The output could not be written (browser storage, a picked file, or memory): not a graphics problem, so rendering again without graphics cannot help. */
 export class OutputTargetError extends Error {
@@ -125,15 +151,33 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
     }
     const { handle, writable } = opened
     if (used === name) note?.(into ? 'Output target: picked file' : 'Output target: OPFS file')
+    const entries = sampleEntryWriter()
+    let end = 0
     const sink = new WritableStream<StreamTargetChunk>({
-        write: (c) => writable.write({ type: 'write', position: c.position, data: c.data }),
-        close: () => writable.close(),
+        // The moov is held back (mediabunny reports it before its bytes arrive here) and written, split, on close.
+        write: (c) => {
+            const cut = entries.moovStart()
+            const data = cut !== null && c.position + c.data.length > cut ? c.data.subarray(0, Math.max(0, cut - c.position)) : c.data
+            if (!data.length) return
+            end = Math.max(end, c.position + data.length)
+            return writable.write({ type: 'write', position: c.position, data })
+        },
+        close: async () => {
+            const moov = entries.finalMoov()
+            if (moov) {
+                await writable.write({ type: 'write', position: moov.start, data: moov.data })
+                if (end > moov.start + moov.data.length) await writable.truncate(moov.start + moov.data.length)
+            }
+            await writable.close()
+        },
         abort: () => writable.abort(),
     })
     const dir = root
     return {
         target: new StreamTarget(sink, { chunked: true }),
-        result: async () => withSampleEntries(await handle.getFile(), handle),
+        format: entries.format,
+        videoSource: entries.videoSource,
+        result: async () => handle.getFile(),
         // A writable that was never closed keeps a swap copy of the file (in WebKit and Chrome): abort it first (a no-op once it is closed).
         discard: async () => { await writable.abort().catch(() => undefined); if (!into) await dir.removeEntry(used).catch(() => undefined) },
     }
@@ -141,13 +185,16 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
 
 function memoryTarget(): OutputTarget {
     const target = new BufferTarget()
+    const entries = sampleEntryWriter()
     return {
         target,
+        format: entries.format,
+        videoSource: entries.videoSource,
         result: async () => {
             try {
                 const whole = new Blob([target.buffer!], { type: 'video/mp4' })
-                const split = await splitSampleEntries(blobSource(whole)).catch(() => null)
-                return split ? new Blob([whole.slice(0, split.moovStart), split.moov], { type: 'video/mp4' }) : whole
+                const moov = entries.finalMoov()
+                return moov?.split ? new Blob([whole.slice(0, moov.start), moov.data as Uint8Array<ArrayBuffer>], { type: 'video/mp4' }) : whole
             } catch (e) {
                 if (e instanceof RangeError) throw new OutputTargetError(MEMORY_TOO_BIG)
                 throw e

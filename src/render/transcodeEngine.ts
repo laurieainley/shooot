@@ -10,7 +10,7 @@
 import { emptyStats } from './experiments'
 import { devExperiments } from './devExperiments'
 import { checkUnitJoins, importedLeftOut, takeImportedRestart } from './importedOff'
-import { EncodedAudioPacketSource, EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, Mp4OutputFormat, Output, VideoSampleSink, type VideoSample } from 'mediabunny'
+import { EncodedAudioPacketSource, EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, Output, VideoSampleSink, type VideoSample } from 'mediabunny'
 import { RenderDiagnostics, errorInfo } from './diagnostics'
 import type { LogRecord } from './packetLog'
 import { RENDER_VERSION, digest, encodeDescription, evictForRoom, importedNote, opfsUnitStore, portableKey, type PortableReuseKeys } from './unitCache'
@@ -427,9 +427,9 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
         let direct: { output: Output; vOut: EncodedVideoPacketSource; aOut: EncodedAudioPacketSource | null; result: () => Promise<File | Blob>; discard: () => Promise<void> } | null = null
         if (!journal && !prep) {
             if (exp?.targetFile) diag.note(`Output: written straight to a file the user picked (no browser storage)${parallelN > 1 ? `; up to ${parallelN} units at once, those ahead buffered in memory` : ''}`)
-            const { target, result, discard } = await makeTarget(outputName, exp?.targetFile, (t) => diag.note(t))
-            const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
-            const vOut = new EncodedVideoPacketSource('avc')
+            const { target, format, videoSource, result, discard } = await makeTarget(outputName, exp?.targetFile, (t) => diag.note(t))
+            const output = new Output({ format, target })
+            const vOut = videoSource('avc')
             output.addVideoTrack(vOut)
             const aOut = hasAudio ? new EncodedAudioPacketSource('aac') : null
             if (aOut) output.addAudioTrack(aOut)
