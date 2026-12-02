@@ -427,7 +427,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
         let direct: { output: Output; vOut: EncodedVideoPacketSource; aOut: EncodedAudioPacketSource | null; result: () => Promise<File | Blob>; discard: () => Promise<void> } | null = null
         if (!journal && !prep) {
             if (exp?.targetFile) diag.note(`Output: written straight to a file the user picked (no browser storage)${parallelN > 1 ? `; up to ${parallelN} units at once, those ahead buffered in memory` : ''}`)
-            const { target, result, discard } = await makeTarget(outputName, exp?.targetFile)
+            const { target, result, discard } = await makeTarget(outputName, exp?.targetFile, (t) => diag.note(t))
             const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
             const vOut = new EncodedVideoPacketSource('avc')
             output.addVideoTrack(vOut)
@@ -1083,7 +1083,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
                 if (join.mixed) diag.note(`Units from different H.264 encoders joined: sample entry ${join.entry.codec}, each unit's parameter sets in-band on its key frames`)
                 onProgress({ cutIndex: cuts.length - 1, cutCount: cuts.length, fraction: 1, stage: 'Saving', ...(reusedActual > 0 ? { reused: { units: reusedActual, of: keyedUnits } } : {}) })
                 const endMux = diag.begin('finalize')
-                file = await muxUnits(jobKind, journal.state.outputName, units.length, 'avc', hasAudio ? 'aac' : null, join.entry, aConfig, signal, exp?.targetFile, join.mixed ? { params: join.inband, lengthSize: join.lengthSize } : undefined)
+                file = await muxUnits(jobKind, journal.state.outputName, units.length, 'avc', hasAudio ? 'aac' : null, join.entry, aConfig, signal, exp?.targetFile, join.mixed ? { params: join.inband, lengthSize: join.lengthSize } : undefined, (t) => diag.note(t))
                 await discardJob(jobKind)
                 endMux()
                 // This export becomes the kind's "last export" in the cache: the parts it used stay, older ones go.

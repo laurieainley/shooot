@@ -2,7 +2,7 @@ import {
     EncodedAudioPacketSource, EncodedPacket, EncodedPacketSink,
     EncodedVideoPacketSource, Mp4OutputFormat, Output,
 } from 'mediabunny'
-import { openSource, makeTarget, type OpenSource } from './sourceInput'
+import { openSource, makeTarget, OutputTargetError, type OpenSource } from './sourceInput'
 import { muxUnits } from './muxUnits'
 import { renderTranscoded } from './transcodeEngine'
 import { RenderDiagnostics, describeParams, errorInfo, publishReport } from './diagnostics'
@@ -84,6 +84,9 @@ export async function prepareReel(cuts: Cut[], sources: RenderSource[], opts: Re
     await renderTranscoded(cuts, sources, opts, diag)
 }
 
+/** Only a failure that can come from graphics is worth rendering again without them; the output (storage, memory, a picked file) failing would fail the same way. */
+export const isGraphicsFailure = (e: unknown): boolean => !isStorageFull(e) && !(e instanceof OutputTargetError)
+
 async function renderGraphicsFirst(cuts: Cut[], sources: RenderSource[], opts: RenderOptions, diag: RenderDiagnostics): Promise<File | Blob> {
     // Replay crops are drawn by the graphics session too: they make the render a graphics render even without any graphics.
     const crops = cropLabels(cuts)
@@ -96,8 +99,8 @@ async function renderGraphicsFirst(cuts: Cut[], sources: RenderSource[], opts: R
         return out
     } catch (e) {
         if (isAbort(e)) throw e
-        // Out of storage is not a graphics problem: rendering again without them would fail the same way.
-        if (isStorageFull(e)) throw e
+        // Out of storage, or an output that cannot be written, is not a graphics problem: rendering again without them would fail the same way.
+        if (!isGraphicsFailure(e)) throw e
         // Graphics (and crops) must never cost the reel: render it again without them and say why.
         console.warn('Graphics failed, rendering without them', e)
         diag.note('Graphics failed: the reel was rendered again without them')
@@ -269,7 +272,7 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
         let direct: { output: Output; vOut: EncodedVideoPacketSource; aOut: EncodedAudioPacketSource | null; result: () => Promise<File | Blob>; discard: () => Promise<void> } | null = null
         if (!journal) {
             if (opts.experiments?.targetFile) diag.note('Output: written straight to a file the user picked (no browser storage)')
-            const { target, result, discard } = await makeTarget(outputName, opts.experiments?.targetFile)
+            const { target, result, discard } = await makeTarget(outputName, opts.experiments?.targetFile, (t) => diag.note(t))
             const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
             const vOut = new EncodedVideoPacketSource(first.video.codec!)
             output.addVideoTrack(vOut)
@@ -558,7 +561,7 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
             if (journal) {
                 onProgress({ cutIndex: cuts.length - 1, cutCount: cuts.length, fraction: 1, stage: 'Saving' })
                 const endMux = diag.begin('finalize')
-                const file = await muxUnits(jobKind, journal.state.outputName, unitCount, first.video.codec!, audioSource?.audio?.codec ?? null, journal.state.video!, journal.state.audio, signal, opts.experiments?.targetFile)
+                const file = await muxUnits(jobKind, journal.state.outputName, unitCount, first.video.codec!, audioSource?.audio?.codec ?? null, journal.state.video!, journal.state.audio, signal, opts.experiments?.targetFile, undefined, (t) => diag.note(t))
                 await discardJob(jobKind)
                 endMux()
                 if (timingsKnown) opts.onTimeline?.(timings)
