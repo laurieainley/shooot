@@ -15,8 +15,13 @@ export class OutputTargetError extends Error {
 export class DiskFullError extends OutputTargetError {
     /** What the browser said ("InvalidStateError: …"), for the diagnostics. */
     readonly browserError: string
-    constructor(message: string, browserError = '') {
+    readonly kind: FullKind
+    /** The render was writing into a file the user picked. */
+    readonly picked: boolean
+    constructor(message: string, browserError = '', kind: FullKind = 'disk', picked = false) {
         super(message)
+        this.kind = kind
+        this.picked = picked
         this.name = 'DiskFullError'
         this.browserError = browserError
     }
@@ -42,7 +47,7 @@ export const isDiskFullFromOpfs = (e: unknown): boolean => isStorageFull(e) || i
 /** The error as a DiskFullError when an OPFS call failed because the disk is full (the plain message is replaced by the job manager, which knows the size); anything else unchanged. */
 export function asDiskFull(e: unknown): unknown {
     if (e instanceof DiskFullError || !isDiskFullFromOpfs(e)) return e
-    return new DiskFullError('The disk is full.', errName(e))
+    return new DiskFullError('The disk is full.', errName(e), fullKindOf(e))
 }
 
 /** Runs an OPFS write and turns a disk-full failure into a DiskFullError. */
@@ -50,11 +55,11 @@ export async function guardDisk<T>(fn: () => Promise<T> | T): Promise<T> {
     try { return await fn() } catch (e) { throw asDiskFull(e) }
 }
 
-let seen = false
-/** Remembers that a cache write failed for want of disk (the cache swallows its errors; an import asks afterwards). */
-export function noteDiskFull(e: unknown): void { if (isDiskFullFromOpfs(e)) seen = true }
-/** Whether a disk-full failure was noted since the last call; clears it. */
-export function takeDiskFull(): boolean { const was = seen; seen = false; return was }
+let seen: FullKind | null = null
+/** Remembers that a cache write failed for want of room (the cache swallows its errors; an import asks afterwards). */
+export function noteDiskFull(e: unknown): void { if (isDiskFullFromOpfs(e)) seen = fullKindOf(e) }
+/** What kind of full was noted since the last call (null: none); clears it. */
+export function takeDiskFull(): FullKind | null { const was = seen; seen = null; return was }
 
 export const browserErrorOf = (e: unknown): string => (e instanceof DiskFullError && e.browserError ? e.browserError : errName(e))
 
@@ -65,13 +70,24 @@ export function roughSize(bytes: number | undefined): string {
     return `about ${Math.max(10, Math.ceil(bytes / 1e7) * 10)} MB`
 }
 
+/** Which wording is true: Chrome's disk-full InvalidStateError says the disk; a quota error could be the site's share (private window, phone) or the disk. */
+export type FullKind = 'disk' | 'storage'
+export const fullKindOf = (e: unknown): FullKind => (e instanceof DiskFullError ? e.kind : isDomNamed(e, 'InvalidStateError') ? 'disk' : 'storage')
+
 /**
- * What to tell the user. `needBytes`: a rough size of the render, when the caller knows it (the number is left out otherwise).
- * `saveToFile`: the browser can save straight to a file (mention it as needing less room, never as a cure). `cleared`: the saved parts of earlier exports were just deleted to make room.
+ * What to tell the user. `needBytes`: roughly how much must be free for this export (the caller works it out; the number is left out when it is not known).
+ * `kind`: 'disk' only for Chrome's disk-full error; anything else may be the site's own share, and may be a phone, so it does not say "computer".
+ * `picked`: the render was writing into a place the user chose. `saveToFile`: the browser can save straight to a file (mentioned as needing less room, never as a cure).
+ * `lowQuota`: the site's share is small (a private window).
  */
-export function storageFullMessage(cleared = false, o: { needBytes?: number; saveToFile?: boolean } = {}): string {
-    const size = roughSize(o.needBytes)
-    return `Your computer's disk is full, or nearly. Free up ${size || 'some space'} and try again.`
-        + (o.saveToFile ? ' Save to file… needs less room than a download.' : '')
-        + (cleared ? ' The saved parts of earlier exports were cleared, so trying again may work.' : '')
+export function storageFullMessage(o: { kind?: FullKind; needBytes?: number; picked?: boolean; saveToFile?: boolean; lowQuota?: boolean } = {}): string {
+    const size = roughSize(o.needBytes).replace(/^about /, '')
+    const need = size ? ` This export needs about ${size} free.` : ''
+    if (o.picked) return `The place you picked to save to is full.${need} Free up some space there, or pick another place, and try again.`
+    if (o.kind === 'storage') {
+        return `There isn't enough storage space for this export.${need} Free up some space on this device and try again.`
+            + (o.saveToFile ? ' Save to file… needs less room than a download.' : '')
+            + (o.lowQuota ? ' Private windows get much less room, so use a normal window.' : '')
+    }
+    return `Your computer's disk is full, or nearly.${need} Free up some space and try again.` + (o.saveToFile ? ' Save to file… needs less room than a download.' : '')
 }

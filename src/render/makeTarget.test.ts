@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 
-vi.mock('./unitCache', () => ({ clearUnitCache: vi.fn(async () => undefined), unitCacheBytes: async () => 0 }))
-import { clearUnitCache } from './unitCache'
+vi.mock('./unitCache', () => ({ evictSavedParts: vi.fn(async () => 0), unitCacheBytes: async () => 0 }))
+import { evictSavedParts } from './unitCache'
 import { makeTarget, OutputTargetError } from './sourceInput'
 import { DiskFullError } from './diskFull'
 
@@ -38,13 +38,13 @@ describe('makeTarget', () => {
         const notes: string[] = []
         const t = await makeTarget('a.mp4', undefined, (n) => notes.push(n))
         expect(t.target.constructor.name).toBe('StreamTarget')
-        expect(clearUnitCache).toHaveBeenCalledTimes(1)
+        expect(evictSavedParts).toHaveBeenCalledTimes(1)
         expect(notes.join()).toMatch(/Output target: OPFS file/)
     })
 
     it('should throw the storage-full message when the quota error persists, never buffering', async () => {
         stubRoot(async () => { throw quota() })
-        await expect(makeTarget('a.mp4')).rejects.toThrow(/disk is full, or nearly/)
+        await expect(makeTarget('a.mp4')).rejects.toThrow(/isn't enough storage space/)
         await expect(makeTarget('a.mp4')).rejects.toBeInstanceOf(OutputTargetError)
     })
 
@@ -57,17 +57,35 @@ describe('makeTarget', () => {
 
     const chromeFull = () => new DOMException('An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.', 'InvalidStateError')
 
-    it('should call Chrome\'s InvalidStateError a full disk: clear the cache, retry the same name once, never a fresh name or "reload"', async () => {
+    it('should call Chrome\'s InvalidStateError a full disk: plain parts first, then a fresh name, then phone parts, never "reload"', async () => {
         const names: string[] = []
         stubRoot(async (...args: unknown[]) => { names.push(args[0] as string); throw chromeFull() })
         const err = await makeTarget('a.mp4').catch((e) => e)
         expect(err).toBeInstanceOf(OutputTargetError)
         expect(err).toBeInstanceOf(DiskFullError)
-        expect(String(err.message)).toMatch(/disk is full, or nearly/)
+        expect(String(err.message)).toMatch(/^Your computer's disk is full, or nearly/)
         expect(String(err.message)).not.toMatch(/reload/i)
         expect(err.browserError).toMatch(/InvalidStateError: .*read from disk/)
-        expect(names).toEqual(['a.mp4', 'a.mp4'])
-        expect(clearUnitCache).toHaveBeenCalledTimes(1)
+        expect(names).toHaveLength(3)
+        expect(names[1]).toBe('a.mp4')
+        expect(names[2]).not.toBe('a.mp4')
+        expect(vi.mocked(evictSavedParts).mock.calls.map((c) => c[0])).toEqual([false, true])
+    })
+
+    it('should word a quota error without "computer" and keep imported parts for the second try', async () => {
+        stubRoot(async () => { throw quota() })
+        const err = await makeTarget('a.mp4').catch((e) => e)
+        expect(err.kind).toBe('storage')
+        expect(err.message).toMatch(/isn't enough storage space/)
+        expect(err.message).not.toMatch(/computer/)
+    })
+
+    it('should never give up saved parts for a picked file, and name the picked place', async () => {
+        stubRoot(async () => goodHandle)
+        const err = await makeTarget('a.mp4', { createWritable: async () => { throw quota() } } as unknown as FileSystemFileHandle).catch((e) => e)
+        expect(err).toBeInstanceOf(DiskFullError)
+        expect(err.message).toMatch(/place you picked to save to is full/)
+        expect(evictSavedParts).not.toHaveBeenCalled()
     })
 
     it('should recover when the disk-full error clears on the retry', async () => {

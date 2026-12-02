@@ -31,12 +31,18 @@ describe('render storage', () => {
         expect([...left.keys()]).toEqual(['keep.mp4', 'render-job'])
     })
 
-    it('should say the disk is full, with a size when it is known and Save to file only when it exists', async () => {
+    it('should say "disk" only for the disk-full error, and name the place when it was picked', () => {
         expect(storageFullMessage()).toBe('Your computer\'s disk is full, or nearly. Free up some space and try again.')
-        expect(storageFullMessage(false, { needBytes: 2.41e9 })).toMatch(/Free up about 2\.5 GB and try again\./)
-        expect(storageFullMessage(false, { needBytes: 2.41e9 })).not.toMatch(/Save to file|Reload/)
-        expect(storageFullMessage(false, { saveToFile: true })).toMatch(/Save to file… needs less room/)
-        expect(storageFullMessage(true)).toMatch(/saved parts of earlier exports were cleared/)
+        expect(storageFullMessage({ needBytes: 2.41e9 })).toMatch(/This export needs about 2\.5 GB free\. Free up some space and try again\./)
+        expect(storageFullMessage({ saveToFile: true })).toMatch(/Save to file… needs less room/)
+        expect(storageFullMessage({ needBytes: 2e9 })).not.toMatch(/Save to file|Reload/)
+        const quota = storageFullMessage({ kind: 'storage', needBytes: 2e9, lowQuota: true })
+        expect(quota).toMatch(/^There isn't enough storage space for this export\. This export needs about 2 GB free\./)
+        expect(quota).toMatch(/on this device/)
+        expect(quota).toMatch(/Private windows get much less room, so use a normal window\./)
+        expect(quota).not.toMatch(/computer/)
+        expect(storageFullMessage({ kind: 'storage' })).not.toMatch(/Private windows/)
+        expect(storageFullMessage({ picked: true, needBytes: 1e9 })).toMatch(/^The place you picked to save to is full\..*pick another place/)
     })
 })
 

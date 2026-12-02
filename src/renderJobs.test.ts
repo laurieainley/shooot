@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { DiskFullError } from './render/diskFull'
 import { createRenderJobs, type RenderJobDeps } from './renderJobs'
 import type { RenderRequest } from './renderJobs'
 import { resetTimelines, savedTimeline } from './renderTimelines'
@@ -401,17 +402,33 @@ describe('a full disk', () => {
         return store.getState().job!
     }
     afterEach(() => { delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker })
-    it('should say the disk is full with the size the request knows, never "reload"', async () => {
+    it('should say what the export needs free (2.2x a download, 1.1x a picked file), never "reload"', async () => {
         const job = await run(chrome(), { bytes: 2.41e9 })
-        expect(job.error).toMatch(/^Your computer's disk is full, or nearly\. Free up about 2\.5 GB and try again\./)
+        expect(job.error).toMatch(/^Your computer's disk is full, or nearly\. This export needs about 5\.4 GB free\./)
         expect(job.error).not.toMatch(/reload/i)
+        const picked = await run(new DiskFullError('x', 'e', 'disk', true), { bytes: 2.41e9, targetFile: {} as FileSystemFileHandle })
+        expect(picked.error).toMatch(/^The place you picked to save to is full\. This export needs about 2\.7 GB free\./)
     })
-    it('should leave the size out when it is not known, and mention Save to file only where it exists', async () => {
-        expect((await run(chrome())).error).toMatch(/^Your computer's disk is full, or nearly\. Free up some space and try again\./)
+    it('should leave the size out when it is not known, and mention Save to file only where it exists and has a button', async () => {
+        expect((await run(chrome())).error).toBe('Your computer\'s disk is full, or nearly. Free up some space and try again.')
         ;(globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = () => undefined
         expect((await run(chrome())).error).toMatch(/Save to file… needs less room/)
         const picked = await run(chrome(), { targetFile: {} as FileSystemFileHandle })
         expect(picked.error).not.toMatch(/Save to file/)
+        const { store } = setup(async () => { throw chrome() })
+        await store.getState().start({ kind: 'clip', quality: 'full' }, async () => req())
+        expect(store.getState().job!.error).not.toMatch(/Save to file/)
+    })
+    it('should word a quota error for any device, and hint at private windows when the site\'s share is small', async () => {
+        const quota = () => new DOMException('over', 'QuotaExceededError')
+        vi.stubGlobal('navigator', { storage: { estimate: async () => ({ quota: 120e6, usage: 0 }) } })
+        const small = (await run(quota(), { bytes: 1e9 })).error!
+        expect(small).toMatch(/^There isn't enough storage space for this export\. This export needs about 2\.2 GB free\./)
+        expect(small).not.toMatch(/computer/)
+        expect(small).toMatch(/Private windows get much less room, so use a normal window\./)
+        vi.stubGlobal('navigator', { storage: { estimate: async () => ({ quota: 200e9, usage: 0 }) } })
+        expect((await run(quota(), { bytes: 1e9 })).error).not.toMatch(/Private windows/)
+        vi.unstubAllGlobals()
     })
     it('should note the browser error in the diagnostics (a failure the engine did not report)', async () => {
         const job = await run(chrome())

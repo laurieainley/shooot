@@ -3,8 +3,9 @@ import {
     ALL_FORMATS, BufferTarget, EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, StreamTarget,
     type EncodedPacket, type InputAudioTrack, type InputVideoTrack, type StreamTargetChunk, type Target, type VideoCodec,
 } from 'mediabunny'
-import { clearOldOutputs, clearSavedParts } from './storage'
-import { DiskFullError, OutputTargetError, guardDisk, isDiskFullFromOpfs, storageFullMessage } from './diskFull'
+import { clearOldOutputs } from './storage'
+import { evictSavedParts } from './unitCache'
+import { DiskFullError, OutputTargetError, fullKindOf, guardDisk, isDiskFullFromOpfs, storageFullMessage } from './diskFull'
 import { fileSource } from './fileSource'
 import { lengthSize } from './nal'
 import { KeyFrameLog, splitMoov } from './sampleEntries'
@@ -92,6 +93,7 @@ export type OutputTarget = {
 
 export { OutputTargetError }
 
+const freshName = (name: string): string => name.replace(/(\.[^.]+)?$/, (ext) => `-${Date.now().toString(36)}${ext}`)
 const errName = (e: unknown): string => (e instanceof Error ? `${e.name}: ${e.message}` : String(e))
 const MEMORY_TOO_BIG = 'This render is too big to hold in memory in this window (the browser\'s private storage could not be used). Reload the tab and try again, or use "Save to file…" so it is written straight to disk.'
 
@@ -126,15 +128,28 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
     try {
         opened = await open(name)
     } catch (first) {
-        // A full disk fails every name the same way, a picked file included: say so, clear what we can and try once more. A fresh name or a reload does not help.
         if (isDiskFullFromOpfs(first)) {
+            const full = (e: unknown): DiskFullError => new DiskFullError(storageFullMessage({ kind: fullKindOf(e), picked: !!into }), errName(e), fullKindOf(e), !!into)
+            // A picked file's place is not the browser's storage: never give up saved parts for it. Say which place is full.
+            if (into) throw full(first)
             try {
-                await clearSavedParts().catch(() => undefined)
+                // Parts that can be made again go first (and old outputs), then the same name once more.
+                await evictSavedParts(false)
                 await clearOldOutputs()
                 opened = await open(name)
             } catch (second) {
-                if (isDiskFullFromOpfs(second)) throw new DiskFullError(storageFullMessage(true), errName(second))
-                throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}; first try: ${errName(first)}).`)
+                if (!isDiskFullFromOpfs(second)) throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}; first try: ${errName(first)}).`)
+                try {
+                    // Still no: a stuck entry for this name is cheap to side-step with a fresh one; parts from another device go only now.
+                    await evictSavedParts(true)
+                    await clearOldOutputs()
+                    used = freshName(name)
+                    opened = await open(used)
+                    note?.(`Output target: OPFS file under a fresh name (first try: ${errName(first)})`)
+                } catch (third) {
+                    if (isDiskFullFromOpfs(third)) throw full(third)
+                    throw new OutputTargetError(`The browser could not open a file to render into (${errName(third)}; first try: ${errName(first)}).`)
+                }
             }
         } else {
             // The picked file cannot be written (permission lost, file locked or gone): say so, never fall back to memory for a file the user chose.
@@ -143,11 +158,11 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
                 // Chrome can leave the stored entry for one name unusable: a fresh name side-steps it. The download keeps the
                 // render's own name (renderJobs wraps the file), and the next render's clearOldOutputs() removes this one.
                 await new Promise((r) => setTimeout(r, 400))
-                used = name.replace(/(\.[^.]+)?$/, (ext) => `-${Date.now().toString(36)}${ext}`)
+                used = freshName(name)
                 opened = await open(used)
                 note?.(`Output target: OPFS file under a fresh name (first try: ${errName(first)})`)
             } catch (second) {
-                if (isDiskFullFromOpfs(second)) throw new DiskFullError(storageFullMessage(true), errName(second))
+                if (isDiskFullFromOpfs(second)) throw new DiskFullError(storageFullMessage({ kind: fullKindOf(second) }), errName(second), fullKindOf(second))
                 throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}; first try: ${errName(first)}). Reload this tab and try again, or use "Save to file…".`)
             }
         }

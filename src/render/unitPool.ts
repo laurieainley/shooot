@@ -9,6 +9,8 @@ export type PoolOptions<J> = {
     /** Runs one unit. Must throw on failure after releasing everything the unit held (writer, decoder, encoder). */
     run: (job: J) => Promise<void>
     isAbort: (e: unknown) => boolean
+    /** A failure no retry can help (the output cannot be written): the pool stops at once, no fallback to one at a time. */
+    isFatal?: (e: unknown) => boolean
     /** The first failure that happened while another unit was running: the pool drops to one at a time and retries the unit. */
     onFallback: (job: J, e: unknown) => void
     /** A unit failed on its own (nothing else running): true = try it once more (e.g. with a software encoder). */
@@ -41,7 +43,7 @@ export async function runPool<J>(o: PoolOptions<J>): Promise<{ width: number; fe
             } catch (e) {
                 running.delete(job)
                 if (fatal) return
-                if (o.isAbort(e)) { stop(e); return }
+                if (o.isAbort(e) || o.isFatal?.(e)) { stop(e); return }
                 if (overlapped.has(job)) {
                     // Parallelism is the suspect: one at a time for the rest of the render, and this unit goes again.
                     if (width > 1) { width = 1; fellBack = true; o.onFallback(job, e) }

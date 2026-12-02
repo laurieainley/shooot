@@ -27,7 +27,8 @@ import { GlScaler, isDownscale, probeDirectScale } from './downscale'
 import { GpuPath } from './gpuScaler'
 import { encodeReplayAudio } from './replayAudio'
 import { makeSilentAudio, type SilentAudio } from './silentAudio'
-import { makeTarget, openSource, type OpenSource } from './sourceInput'
+import { isStorageFull } from './diskFull'
+import { makeTarget, OutputTargetError, openSource, type OpenSource } from './sourceInput'
 import { MIN_PARALLEL_UNIT_SEC, PARALLEL_UNITS, aacConfig, gridBlockFrames, gridSegments, keyEvery, orderUnits, outputDimensions, outputFrameSec, planFrames, planSegments, segmentSpan, type OrderedUnit, type Segment } from './transcodePlan'
 import { runPool } from './unitPool'
 import { OrderedSink } from './orderedSink'
@@ -44,6 +45,8 @@ export const SEGMENT_SEC = 120
 const OUTPUT_NAME = 'highlights.mp4'
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const isAbort = (e: unknown): boolean => e instanceof DOMException && e.name === 'AbortError'
+/** The output cannot be written (disk full, picked file gone): another encoder or one-at-a-time cannot help, so the render stops at once. */
+const unwritable = (e: unknown): boolean => isStorageFull(e) || e instanceof OutputTargetError
 
 /** What one unit draws on: normally the engine's single canvas and WebGL scaler; parallel units each get their own. `work`: model seconds this unit has credited so far. */
 type UnitEnv = { /** The unit being made (-1 = none yet). */ u: number; /** Its own H.264 record, once its encoder gave one (or the cached unit's). */ video: UnitVideo | null; /** Starts this unit's writer again (a damaged cached unit that was being copied in). */ reopen?: () => Promise<UnitWriter> | UnitWriter; canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D; gl: GlScaler | null; writer: UnitWriter | null; cancelled: boolean; /** Aborts when the pool gives up on this unit (a sibling failed): everything the unit awaits stops at once. */ stop: AbortController; work: number; /** Labels of the graphics this unit drew (kept with a cached unit). */ labels: Set<string>; /** Its audio could not be encoded and is silence: kept here, never a part for another device. */ audioReplaced?: boolean }
@@ -838,7 +841,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
         // ---- segments encoded concurrently, each with its own decoder, encoder, canvas and WebGL scaler ----
         /** A hardware encoder that failed is replaced by a software one (once per failure); false when there is nothing to fall back to. */
         const switchToSoftware = async (u: number, e: unknown): Promise<boolean> => {
-            if ((!journal && !prep) || isAbort(e) || encoder!.hardware === 'prefer-software') return false
+            if ((!journal && !prep) || isAbort(e) || unwritable(e) || encoder!.hardware === 'prefer-software') return false
             const soft = await tuned(await pickH264Encoder(W, H, out.videoBitrate, fps, ['prefer-software']))
             if (!soft) return false
             diag.note(`Unit ${u}: ${errorText(e)}; retrying with a software encoder`)
@@ -877,7 +880,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
             const onAbort = (): void => sink?.cancel(new DOMException('Render cancelled', 'AbortError'))
             signal?.addEventListener('abort', onAbort)
             const pool = await runPool<Job>({
-                jobs, width: parallelN, isAbort,
+                jobs, width: parallelN, isAbort, isFatal: unwritable,
                 run: async (job) => {
                     const env = makeEnv(mainEnv.gl ? GlScaler.create(W, H) : null)
                     env.u = job.u
@@ -956,7 +959,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
             const segs = todo.filter((u) => units[u].kind === 'segment')
             const envs = new Set<UnitEnv>()
             await runPool<number>({
-                jobs: segs, width: PARALLEL_UNITS, isAbort,
+                jobs: segs, width: PARALLEL_UNITS, isAbort, isFatal: unwritable,
                 run: async (u) => {
                     const release = await prep!.acquire(signal)
                     const env = makeEnv(mainEnv.gl ? GlScaler.create(W, H) : null)

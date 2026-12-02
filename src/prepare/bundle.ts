@@ -178,7 +178,8 @@ export async function importBundle(file: File, onProgress: (doneBytes: number, t
         takeDiskFull()
         const ok = await importUnit(u.portable, records(), { applied: u.applied, video: { codec: u.codec, description: u.description }, device, batch, bytes: u.bytes })
         if (signal.aborted) { out.cancelled = true; if (ok) out.imported++; return out }
-        if (!ok && !bad && takeDiskFull()) throw new DiskFullError(storageFullMessage(), 'storing a prepared part failed') // the parts already stored stay; the rest would fail the same way
+        const full = takeDiskFull()
+        if (!ok && !bad && full) throw new DiskFullError(storageFullMessage({ kind: full }), 'storing a prepared part failed', full) // the parts already stored stay; the rest would fail the same way
         if (ok) out.imported++
         else if (bad) out.skipped.damaged++
         else if ((await freeBytes()) !== null && (await freeBytes())! < u.bytes * 1.1) out.skipped.space++
