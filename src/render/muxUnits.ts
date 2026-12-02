@@ -8,8 +8,8 @@ import { joinedUnitSample } from './encoderJoin'
 export type UnitInband = { params: (Uint8Array[] | null)[]; lengthSize: number }
 
 /** Writes the saved units of a journaled render into the MP4, deleting each log once it is copied. */
-export async function muxUnits(kind: JobKind, name: string, unitCount: number, videoCodec: VideoCodec, audioCodec: AudioCodec | null, video: VideoDecoderConfig, audio: AudioDecoderConfig | null, signal?: AbortSignal, into?: FileSystemFileHandle, inband?: UnitInband): Promise<File | Blob> {
-    const { target, result, discard } = await makeTarget(name, into)
+export async function muxUnits(kind: JobKind, name: string, unitCount: number, videoCodec: VideoCodec, audioCodec: AudioCodec | null, video: VideoDecoderConfig, audio: AudioDecoderConfig | null, signal?: AbortSignal, into?: FileSystemFileHandle, inband?: UnitInband, note?: (text: string) => void): Promise<File | Blob> {
+    const { target, result, discard } = await makeTarget(name, into, note)
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
     const vOut = new EncodedVideoPacketSource(videoCodec)
     output.addVideoTrack(vOut)

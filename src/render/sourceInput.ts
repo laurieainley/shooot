@@ -3,7 +3,7 @@ import {
     ALL_FORMATS, BufferTarget, EncodedPacketSink, Input, StreamTarget,
     type InputAudioTrack, type InputVideoTrack, type StreamTargetChunk, type Target,
 } from 'mediabunny'
-import { clearOldOutputs } from './storage'
+import { clearOldOutputs, clearSavedParts, isStorageFull, storageFullMessage } from './storage'
 import { fileSource } from './fileSource'
 import { lengthSize } from './nal'
 import { splitSampleEntries, type ByteSource } from './sampleEntries'
@@ -63,38 +63,87 @@ async function withSampleEntries(file: File, handle: FileSystemFileHandle): Prom
 
 export type OutputTarget = { target: Target; result: () => Promise<File | Blob>; discard: () => Promise<void> }
 
-export async function makeTarget(name: string, into?: FileSystemFileHandle): Promise<OutputTarget> {
-    try {
-        const root = await navigator.storage.getDirectory()
+/** The output could not be written (browser storage, a picked file, or memory): not a graphics problem, so rendering again without graphics cannot help. */
+export class OutputTargetError extends Error {
+    constructor(message: string) { super(message); this.name = 'OutputTargetError' }
+}
+
+const errName = (e: unknown): string => (e instanceof Error ? `${e.name}: ${e.message}` : String(e))
+const MEMORY_TOO_BIG = 'This render is too big to hold in memory in this window (the browser\'s private storage could not be used). Reload the tab and try again, or use "Save to file…" so it is written straight to disk.'
+
+/**
+ * Opens the output. Memory is used only when the browser's private storage (OPFS) does not exist or cannot be opened at all (e.g. a private
+ * window): a long render never silently falls into memory, which cannot hold a multi-GB file. A quota error clears the saved parts of
+ * earlier exports and old outputs and retries once; any other error retries once after a moment; then the browser's error is named.
+ * `note` receives which target was used (for the render diagnostics).
+ */
+export async function makeTarget(name: string, into?: FileSystemFileHandle, note?: (text: string) => void): Promise<OutputTarget> {
+    let root: FileSystemDirectoryHandle | null = null
+    let opfsError: unknown = null
+    if (typeof navigator === 'undefined' || typeof navigator.storage?.getDirectory !== 'function') opfsError = new Error('not available in this browser')
+    else {
+        try { root = await navigator.storage.getDirectory() } catch (e) { opfsError = e }
+    }
+    if (!root) {
+        // The picked file does not need OPFS, but its swap file does in some browsers: keep going only if we are not asked for a picked file.
+        if (into) throw new OutputTargetError(`Could not write to the file you picked (${errName(opfsError)}). Pick it again, or choose another place.`)
+        note?.(`Output target: memory (OPFS failed: ${errName(opfsError)})`)
+        return memoryTarget()
+    }
+    const open = async () => {
         await clearOldOutputs() // earlier renders (other names included) would otherwise fill the site's storage
         if (!into) await root.removeEntry(name).catch(() => undefined)
         // Benchmarks (experiment 4): `into` is a file the user picked; the MP4 is streamed straight into it.
         const handle = into ?? await root.getFileHandle(name, { create: true })
-        const writable = await handle.createWritable()
-        const sink = new WritableStream<StreamTargetChunk>({
-            write: (c) => writable.write({ type: 'write', position: c.position, data: c.data }),
-            close: () => writable.close(),
-            abort: () => writable.abort(),
-        })
-        return {
-            target: new StreamTarget(sink, { chunked: true }),
-            result: async () => withSampleEntries(await handle.getFile(), handle),
-            // A writable that was never closed keeps a swap copy of the file (in WebKit and Chrome): abort it first (a no-op once it is closed).
-            discard: async () => { await writable.abort().catch(() => undefined); if (!into) await root.removeEntry(name).catch(() => undefined) },
-        }
-    } catch (e) {
+        return { handle, writable: await handle.createWritable() }
+    }
+    let opened: Awaited<ReturnType<typeof open>>
+    try {
+        opened = await open()
+    } catch (first) {
         // The picked file cannot be written (permission lost, file locked or gone): say so, never fall back to memory for a file the user chose.
-        if (into) throw new Error(`Could not write to the file you picked (${e instanceof Error ? e.message : String(e)}). Pick it again, or choose another place.`)
-        const target = new BufferTarget()
-        return {
-            target,
-            result: async () => {
-                const whole = new Blob([target.buffer!], { type: 'video/mp4' })
-                const split = await splitSampleEntries(blobSource(whole)).catch(() => null)
-                return split ? new Blob([whole.slice(0, split.moovStart), split.moov], { type: 'video/mp4' }) : whole
-            },
-            discard: async () => undefined,
+        if (into) throw new OutputTargetError(`Could not write to the file you picked (${errName(first)}). Pick it again, or choose another place.`)
+        try {
+            if (isStorageFull(first)) {
+                await clearSavedParts().catch(() => undefined)
+                await clearOldOutputs()
+            } else await new Promise((r) => setTimeout(r, 400))
+            opened = await open()
+        } catch (second) {
+            if (isStorageFull(second)) throw new OutputTargetError(await storageFullMessage(true))
+            throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}). Reload this tab and try again, or use "Save to file…".`)
         }
+    }
+    const { handle, writable } = opened
+    note?.(into ? 'Output target: picked file' : 'Output target: OPFS file')
+    const sink = new WritableStream<StreamTargetChunk>({
+        write: (c) => writable.write({ type: 'write', position: c.position, data: c.data }),
+        close: () => writable.close(),
+        abort: () => writable.abort(),
+    })
+    const dir = root
+    return {
+        target: new StreamTarget(sink, { chunked: true }),
+        result: async () => withSampleEntries(await handle.getFile(), handle),
+        // A writable that was never closed keeps a swap copy of the file (in WebKit and Chrome): abort it first (a no-op once it is closed).
+        discard: async () => { await writable.abort().catch(() => undefined); if (!into) await dir.removeEntry(name).catch(() => undefined) },
     }
 }
 
+function memoryTarget(): OutputTarget {
+    const target = new BufferTarget()
+    return {
+        target,
+        result: async () => {
+            try {
+                const whole = new Blob([target.buffer!], { type: 'video/mp4' })
+                const split = await splitSampleEntries(blobSource(whole)).catch(() => null)
+                return split ? new Blob([whole.slice(0, split.moovStart), split.moov], { type: 'video/mp4' }) : whole
+            } catch (e) {
+                if (e instanceof RangeError) throw new OutputTargetError(MEMORY_TOO_BIG)
+                throw e
+            }
+        },
+        discard: async () => undefined,
+    }
+}
