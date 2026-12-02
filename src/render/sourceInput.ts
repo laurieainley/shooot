@@ -90,16 +90,17 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
         note?.(`Output target: memory (OPFS failed: ${errName(opfsError)})`)
         return memoryTarget()
     }
-    const open = async () => {
+    let used = name
+    const open = async (n: string) => {
         await clearOldOutputs() // earlier renders (other names included) would otherwise fill the site's storage
-        if (!into) await root.removeEntry(name).catch(() => undefined)
+        if (!into) await root.removeEntry(n).catch(() => undefined)
         // Benchmarks (experiment 4): `into` is a file the user picked; the MP4 is streamed straight into it.
-        const handle = into ?? await root.getFileHandle(name, { create: true })
+        const handle = into ?? await root.getFileHandle(n, { create: true })
         return { handle, writable: await handle.createWritable() }
     }
     let opened: Awaited<ReturnType<typeof open>>
     try {
-        opened = await open()
+        opened = await open(name)
     } catch (first) {
         // The picked file cannot be written (permission lost, file locked or gone): say so, never fall back to memory for a file the user chose.
         if (into) throw new OutputTargetError(`Could not write to the file you picked (${errName(first)}). Pick it again, or choose another place.`)
@@ -107,15 +108,23 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
             if (isStorageFull(first)) {
                 await clearSavedParts().catch(() => undefined)
                 await clearOldOutputs()
-            } else await new Promise((r) => setTimeout(r, 400))
-            opened = await open()
+                opened = await open(name)
+            } else {
+                // Chrome can leave the stored entry for one name unusable (InvalidStateError "state had changed since it was read
+                // from disk", seen after a day of big renders in one tab): a fresh name side-steps it. The download keeps the
+                // render's own name (renderJobs wraps the file), and the next render's clearOldOutputs() removes this one.
+                await new Promise((r) => setTimeout(r, 400))
+                used = name.replace(/(\.[^.]+)?$/, (ext) => `-${Date.now().toString(36)}${ext}`)
+                opened = await open(used)
+                note?.(`Output target: OPFS file under a fresh name (first try: ${errName(first)})`)
+            }
         } catch (second) {
             if (isStorageFull(second)) throw new OutputTargetError(await storageFullMessage(true))
-            throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}). Reload this tab and try again, or use "Save to file…".`)
+            throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}; first try: ${errName(first)}). Reload this tab and try again, or use "Save to file…".`)
         }
     }
     const { handle, writable } = opened
-    note?.(into ? 'Output target: picked file' : 'Output target: OPFS file')
+    if (used === name) note?.(into ? 'Output target: picked file' : 'Output target: OPFS file')
     const sink = new WritableStream<StreamTargetChunk>({
         write: (c) => writable.write({ type: 'write', position: c.position, data: c.data }),
         close: () => writable.close(),
@@ -126,7 +135,7 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
         target: new StreamTarget(sink, { chunked: true }),
         result: async () => withSampleEntries(await handle.getFile(), handle),
         // A writable that was never closed keeps a swap copy of the file (in WebKit and Chrome): abort it first (a no-op once it is closed).
-        discard: async () => { await writable.abort().catch(() => undefined); if (!into) await dir.removeEntry(name).catch(() => undefined) },
+        discard: async () => { await writable.abort().catch(() => undefined); if (!into) await dir.removeEntry(used).catch(() => undefined) },
     }
 }
 
