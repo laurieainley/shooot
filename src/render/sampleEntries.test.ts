@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { splitSampleEntries, type ByteSource } from './sampleEntries'
+import { KeyFrameLog, splitMoov, splitSampleEntries, type ByteSource } from './sampleEntries'
 
 const cat = (...p: Uint8Array[]): Uint8Array => { const o = new Uint8Array(p.reduce((a, x) => a + x.length, 0)); let i = 0; for (const x of p) { o.set(x, i); i += x.length } return o }
 const box = (type: string, ...p: Uint8Array[]): Uint8Array => { const b = cat(...p); const o = new Uint8Array(8 + b.length); new DataView(o.buffer).setUint32(0, o.length); for (let i = 0; i < 4; i++) o[4 + i] = type.charCodeAt(i); o.set(b, 8); return o }
@@ -149,5 +149,37 @@ describe('splitSampleEntries', () => {
         expect(r.entries).toBe(2)
         const t = stbl(apply(file, r))
         expect(t.stco.length).toBeGreaterThan(600)
+    })
+})
+
+describe('splitMoov', () => {
+    const own = [[vps(1)], [sps(120)], [pps(1)]]
+    const key = (level: number, n = 1): Sample => ({ key: true, sets: [vps(n), sps(level), pps(n)], size: 30 })
+    const delta: Sample = { key: false, size: 10 }
+    const samples = [key(120), delta, key(150, 2), delta, key(120), delta]
+    const moovOf = (file: Uint8Array) => { const m = kids(file, 0, file.length).find((b) => b.type === 'moov')!; return { start: m.s, moov: file.slice(m.s, m.e) } }
+    const logOf = (list: Sample[], ls = 4): KeyFrameLog => {
+        const log = new KeyFrameLog(true)
+        list.forEach((s, i) => log.add(cat(...(s.sets ?? []).map(withLen), withLen(new Uint8Array([s.key ? 38 : 2, 1, ...new Array(s.size).fill(7)]))), s.key, i === 0 ? hvcC(own).map((b, k) => (k === 21 ? (b & ~3) | (ls - 1) : b)) : undefined))
+        return log
+    }
+
+    it('should build the same moov as reading the finished file', async () => {
+        const { file, src } = mp4(own, samples, 2)
+        const fromFile = (await splitSampleEntries(src))!
+        const { start, moov } = moovOf(file)
+        const recorded = splitMoov(moov, start, logOf(samples))!
+        expect(recorded.moovStart).toBe(fromFile.moovStart)
+        expect(Array.from(recorded.moov)).toEqual(Array.from(fromFile.moov))
+    })
+
+    it('should leave the moov alone when the recorded key frames do not match it', () => {
+        const { file } = mp4(own, samples, 2)
+        const { start, moov } = moovOf(file)
+        expect(splitMoov(moov, start, logOf(samples.slice(0, 4)))).toBeNull() // a key frame missing
+        expect(splitMoov(moov, start, logOf(samples, 2))).toBeNull() // another NAL length size
+        const annexB = new KeyFrameLog(true)
+        annexB.add(new Uint8Array([0, 0, 0, 1, 38, 1]), true) // no record yet: the length size is unknown
+        expect(annexB.broken).toBe(true)
     })
 })
