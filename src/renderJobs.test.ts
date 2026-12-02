@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { DiskFullError } from './render/diskFull'
 import { createRenderJobs, type RenderJobDeps } from './renderJobs'
 import type { RenderRequest } from './renderJobs'
 import { resetTimelines, savedTimeline } from './renderTimelines'
@@ -389,5 +390,51 @@ describe('render job timing log hook', () => {
         const { store } = setup(async () => new Blob(['x']))
         await store.getState().start({ kind: 'fullMatch', quality: 'full' }, async () => ({ ...req(), onFinish: () => { throw new Error('log') } }))
         expect(store.getState().job?.phase).toBe('done')
+    })
+})
+
+
+describe('a full disk', () => {
+    const chrome = () => new DOMException('An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.', 'InvalidStateError')
+    const run = async (e: unknown, r: Partial<RenderRequest> = {}) => {
+        const { store } = setup(async () => { throw e })
+        await store.getState().start({ kind: 'highlights', quality: 'full' }, async () => ({ ...req(), ...r }))
+        return store.getState().job!
+    }
+    afterEach(() => { delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker })
+    it('should say what the export needs free (2.2x a download, 1.1x a picked file), never "reload"', async () => {
+        const job = await run(chrome(), { bytes: 2.41e9 })
+        expect(job.error).toMatch(/^This device's disk is full, or nearly\. This export needs about 5\.4 GB free\./)
+        expect(job.error).not.toMatch(/reload/i)
+        const picked = await run(new DiskFullError('x', 'e', 'disk', true), { bytes: 2.41e9, targetFile: {} as FileSystemFileHandle })
+        expect(picked.error).toMatch(/^The place you picked to save to is full\. This export needs about 2\.7 GB free\./)
+    })
+    it('should leave the size out when it is not known, and mention Save to file only where it exists and has a button', async () => {
+        expect((await run(chrome())).error).toBe('This device\'s disk is full, or nearly. Free up some space and try again.')
+        ;(globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = () => undefined
+        expect((await run(chrome())).error).toMatch(/Save to file… needs less room/)
+        const picked = await run(chrome(), { targetFile: {} as FileSystemFileHandle })
+        expect(picked.error).not.toMatch(/Save to file/)
+        const { store } = setup(async () => { throw chrome() })
+        await store.getState().start({ kind: 'clip', quality: 'full' }, async () => req())
+        expect(store.getState().job!.error).not.toMatch(/Save to file/)
+    })
+    it('should word a quota error for any device, with the private window as an if (and not for the disk-full error)', async () => {
+        const quota = () => new DOMException('over', 'QuotaExceededError')
+        const q = (await run(quota(), { bytes: 1e9 })).error!
+        expect(q).toMatch(/^There isn't enough storage space for this export\. This export needs about 2\.2 GB free\./)
+        expect(q).not.toMatch(/computer/)
+        expect(q).toMatch(/If this is a private window, use a normal one: private windows get much less room\./)
+        expect((await run(chrome())).error).not.toMatch(/private window/i)
+    })
+    it('should note the browser error in the diagnostics (a failure the engine did not report)', async () => {
+        const job = await run(chrome())
+        expect(job.diagnostics?.notes.join('\n')).toMatch(/Disk full \(browser error: InvalidStateError: .*read from disk/)
+    })
+    it('should note it in the engine\'s own report too', async () => {
+        const report = { version: 1, kind: 'highlights', outputName: 'x', startedAt: 1, finishedAt: 2, outcome: 'failed', notes: ['Output target: OPFS file'] } as never
+        const { store } = setup(async (_c, _s, o) => { o.onDiagnostics?.(report); throw chrome() })
+        await store.getState().start({ kind: 'highlights', quality: 'full' }, async () => req())
+        expect(store.getState().job!.diagnostics?.notes.join('\n')).toMatch(/Disk full \(browser error: InvalidStateError/)
     })
 })

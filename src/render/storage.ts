@@ -3,12 +3,7 @@ import { unitCacheBytes } from './unitCache'
 // The browser's private storage (OPFS) that renders write into. It has a per-site cap set by the browser
 // (a share of the disk on a computer, far less in a private window or on a phone), separate from free disk space.
 
-/** The render ran out of the browser's storage for this site. */
-export function isStorageFull(e: unknown): boolean {
-    if (typeof DOMException !== 'undefined' && e instanceof DOMException && e.name === 'QuotaExceededError') return true
-    const msg = e instanceof Error ? e.message : String(e)
-    return /exceed its storage quota|QuotaExceeded|quota exceeded/i.test(msg)
-}
+export { isStorageFull, storageFullMessage } from './diskFull'
 
 /**
  * Deletes finished renders left in the site's storage (every top-level file except `keep`). Each render used to stay
@@ -26,20 +21,6 @@ export async function clearOldOutputs(keep?: string): Promise<number> {
         }
     } catch { /* no storage: nothing to clear */ }
     return removed
-}
-
-const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(bytes >= 1e10 ? 0 : 1)} GB`
-
-/** A plain explanation, with the browser's own numbers when it gives them. `cleared`: the saved parts of earlier exports were just deleted to make room. */
-export async function storageFullMessage(cleared = false): Promise<string> {
-    let room = ''
-    try {
-        const { quota, usage } = await navigator.storage.estimate()
-        if (quota) room = ` The browser allows this site about ${gb(quota)} and ${gb(Math.max(0, quota - (usage ?? 0)))} of that is free.`
-    } catch { /* no estimate */ }
-    return `Not enough browser storage for this render (this is the browser's limit for the site, not your disk).${room}`
-        + ' Free up disk space, use a normal (not private) window on a computer, or render the preview.'
-        + (cleared ? ' The saved parts of earlier exports were cleared, so trying again may work.' : '')
 }
 
 export type StorageRoom = {

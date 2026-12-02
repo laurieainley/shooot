@@ -3,7 +3,9 @@ import {
     ALL_FORMATS, BufferTarget, EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, StreamTarget,
     type EncodedPacket, type InputAudioTrack, type InputVideoTrack, type StreamTargetChunk, type Target, type VideoCodec,
 } from 'mediabunny'
-import { clearOldOutputs, clearSavedParts, isStorageFull, storageFullMessage } from './storage'
+import { clearOldOutputs } from './storage'
+import { evictSavedParts } from './unitCache'
+import { DiskFullError, OutputTargetError, fullKindOf, guardDisk, isDiskFullFromOpfs, storageFullMessage } from './diskFull'
 import { fileSource } from './fileSource'
 import { lengthSize } from './nal'
 import { KeyFrameLog, splitMoov } from './sampleEntries'
@@ -89,11 +91,9 @@ export type OutputTarget = {
     discard: () => Promise<void>
 }
 
-/** The output could not be written (browser storage, a picked file, or memory): not a graphics problem, so rendering again without graphics cannot help. */
-export class OutputTargetError extends Error {
-    constructor(message: string) { super(message); this.name = 'OutputTargetError' }
-}
+export { OutputTargetError }
 
+const freshName = (name: string): string => name.replace(/(\.[^.]+)?$/, (ext) => `-${Date.now().toString(36)}${ext}`)
 const errName = (e: unknown): string => (e instanceof Error ? `${e.name}: ${e.message}` : String(e))
 const MEMORY_TOO_BIG = 'This render is too big to hold in memory in this window (the browser\'s private storage could not be used). Reload the tab and try again, or use "Save to file…" so it is written straight to disk.'
 
@@ -128,25 +128,46 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
     try {
         opened = await open(name)
     } catch (first) {
-        // The picked file cannot be written (permission lost, file locked or gone): say so, never fall back to memory for a file the user chose.
-        if (into) throw new OutputTargetError(`Could not write to the file you picked (${errName(first)}). Pick it again, or choose another place.`)
-        try {
-            if (isStorageFull(first)) {
-                await clearSavedParts().catch(() => undefined)
+        if (isDiskFullFromOpfs(first)) {
+            const full = (e: unknown): DiskFullError => new DiskFullError(storageFullMessage({ kind: fullKindOf(e), picked: !!into }), errName(e), fullKindOf(e), !!into)
+            // A picked file's place is not the browser's storage: never give up saved parts for it. Say which place is full.
+            if (into) throw full(first)
+            // Parts that can be made again go first (and old outputs); parts from another device are the very last thing given up.
+            const attempt = async (n: string, imported: boolean): Promise<Awaited<ReturnType<typeof open>>> => {
+                await evictSavedParts(imported)
                 await clearOldOutputs()
-                opened = await open(name)
-            } else {
-                // Chrome can leave the stored entry for one name unusable (InvalidStateError "state had changed since it was read
-                // from disk", seen after a day of big renders in one tab): a fresh name side-steps it. The download keeps the
+                return open(n)
+            }
+            const steps: [string, boolean][] = [[name, false], [freshName(name), false], [freshName(name), true]]
+            let last: unknown = first
+            let got: Awaited<ReturnType<typeof open>> | undefined
+            for (const [n, imported] of steps) {
+                try {
+                    got = await attempt(n, imported)
+                    if (n !== name) { used = n; note?.(`Output target: OPFS file under a fresh name (first try: ${errName(first)})`) }
+                    last = null
+                    break
+                } catch (e) {
+                    last = e
+                    if (!isDiskFullFromOpfs(e)) throw new OutputTargetError(`The browser could not open a file to render into (${errName(e)}; first try: ${errName(first)}).`)
+                }
+            }
+            if (!got) throw full(last)
+            opened = got
+        } else {
+            // The picked file cannot be written (permission lost, file locked or gone): say so, never fall back to memory for a file the user chose.
+            if (into) throw new OutputTargetError(`Could not write to the file you picked (${errName(first)}). Pick it again, or choose another place.`)
+            try {
+                // Chrome can leave the stored entry for one name unusable: a fresh name side-steps it. The download keeps the
                 // render's own name (renderJobs wraps the file), and the next render's clearOldOutputs() removes this one.
                 await new Promise((r) => setTimeout(r, 400))
-                used = name.replace(/(\.[^.]+)?$/, (ext) => `-${Date.now().toString(36)}${ext}`)
+                used = freshName(name)
                 opened = await open(used)
                 note?.(`Output target: OPFS file under a fresh name (first try: ${errName(first)})`)
+            } catch (second) {
+                if (isDiskFullFromOpfs(second)) throw new DiskFullError(storageFullMessage({ kind: fullKindOf(second) }), errName(second), fullKindOf(second))
+                throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}; first try: ${errName(first)}). Reload this tab and try again, or use "Save to file…".`)
             }
-        } catch (second) {
-            if (isStorageFull(second)) throw new OutputTargetError(await storageFullMessage(true))
-            throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}; first try: ${errName(first)}). Reload this tab and try again, or use "Save to file…".`)
         }
     }
     const { handle, writable } = opened
@@ -160,16 +181,16 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
             const data = cut !== null && c.position + c.data.length > cut ? c.data.subarray(0, Math.max(0, cut - c.position)) : c.data
             if (!data.length) return
             end = Math.max(end, c.position + data.length)
-            return writable.write({ type: 'write', position: c.position, data })
+            return guardDisk(() => writable.write({ type: 'write', position: c.position, data }))
         },
-        close: async () => {
+        close: () => guardDisk(async () => {
             const moov = entries.finalMoov()
             if (moov) {
                 await writable.write({ type: 'write', position: moov.start, data: moov.data })
                 if (end > moov.start + moov.data.length) await writable.truncate(moov.start + moov.data.length)
             }
             await writable.close()
-        },
+        }),
         abort: () => writable.abort(),
     })
     const dir = root

@@ -7,7 +7,8 @@ vi.mock('idb-keyval', () => ({
     del: vi.fn(async (k: string) => { store.delete(k) }),
 }))
 
-import { discardJob, loadJob, saveJob, type JobState } from './renderJob'
+import { DiskFullError } from './diskFull'
+import { discardJob, openUnit, loadJob, saveJob, type JobState } from './renderJob'
 
 type Dir = { kind: 'directory'; files: Map<string, { kind: 'file'; name: string; move: (to: Dir, name: string) => Promise<void> }> }
 const dirs = new Map<string, Dir>()
@@ -77,5 +78,22 @@ describe('migration of the single saved job', () => {
         const legacy = makeDir(); legacy.files.set('u-0000.bin', { kind: 'file', name: 'u-0000.bin', move: undefined as never }); dirs.set('render-job', legacy)
         expect(await loadJob('highlights')).toBeNull()
         expect(store.has('render-job')).toBe(false)
+    })
+})
+
+describe('unit logs on a full disk', () => {
+    const full = () => new DOMException('state had changed since it was read from disk', 'InvalidStateError')
+    const stubWith = (createWritable: () => Promise<unknown>) => {
+        const d = handleOf(makeDir())
+        vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => ({ ...d, getFileHandle: async () => ({ createWritable }) }) }) } })
+    }
+    it('should call a failed open a full disk', async () => {
+        stubWith(async () => { throw full() })
+        await expect(openUnit('highlights', 0)).rejects.toBeInstanceOf(DiskFullError)
+    })
+    it('should call a failed write or close a full disk', async () => {
+        stubWith(async () => ({ write: async () => { throw full() }, close: async () => { throw new DOMException('x', 'QuotaExceededError') }, abort: async () => undefined }))
+        const w = await openUnit('highlights', 0)
+        await expect(w.close()).rejects.toBeInstanceOf(DiskFullError)
     })
 })

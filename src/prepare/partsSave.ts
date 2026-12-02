@@ -5,6 +5,7 @@ import { createStore } from 'zustand/vanilla'
 import { useStore } from 'zustand'
 import type { CacheKind } from '../render/unitCache'
 import { buildBundle } from './bundle'
+import { fullKindOf, isDiskFullFromOpfs, storageFullMessage } from '../render/diskFull'
 import { holdPreparer } from './control'
 
 export type PartsSaveState =
@@ -84,7 +85,7 @@ export async function savePreparedParts(o: { name: string; projectId: string | n
             set({ phase: 'saved', text: DOWNLOAD_STARTED, url, name: o.name })
         }
     } catch (e) {
-        set({ phase: 'failed', text: e instanceof Error ? e.message : String(e) })
+        set({ phase: 'failed', text: isDiskFullFromOpfs(e) ? storageFullMessage({ kind: fullKindOf(e), picked: handle !== null }) : e instanceof Error ? e.message : String(e) })
     } finally {
         hold.release()
     }

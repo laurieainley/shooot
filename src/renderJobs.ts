@@ -7,7 +7,9 @@ import type { GraphicsReport } from './render/types'
 import { RenderDiagnostics, publishReport, saveLastReport, type DiagnosticsReport } from './render/diagnostics'
 import type { Cut, RenderFn, RenderGraphics, RenderSource, RenderTimeline } from './render/types'
 import { saveTimeline } from './renderTimelines'
-import { clearSavedParts, isStorageFull, storageFullMessage } from './render/storage'
+import { isStorageFull, storageFullMessage } from './render/storage'
+import { browserErrorOf, fullKindOf, DiskFullError } from './render/diskFull'
+import { hasSavePicker } from './utils/savePicker'
 import type { JobKind } from './render/renderJob'
 import type { RenderQuality } from './utils/renderSources'
 import type { OutputQuality } from './render/transcodePlan'
@@ -23,6 +25,8 @@ export type RenderRequest = {
     sources: RenderSource[]
     graphics?: RenderGraphics
     outputName: string
+    /** A rough size of the finished file (the export panel's estimate), so a full disk can say how much room to make. Left out when unknown. */
+    bytes?: number
     /** Identity of the plan (ExportPlan.signature): the real cut times of a finished render are kept under it. */
     signature?: string
     /** Save progress so the render can carry on after a reload. */
@@ -78,6 +82,13 @@ export type RenderJob = {
     /** Waiting for the user: footage of another frame size will be re-encoded (Render / Cancel). */
     notice?: string | null
     finishedAt: number | null
+}
+
+/** The full-storage message for a failed render: the size is what the export needs free (about 2.2x the file for a download, which the browser also copies; 1.1x into a picked file). */
+function fullMessage(e: unknown, req: RenderRequest | undefined, kind: JobKind): string {
+    const picked = !!req?.targetFile || (e instanceof DiskFullError && e.picked)
+    const needBytes = req?.bytes ? req.bytes * (picked ? 1.1 : 2.2) : undefined
+    return storageFullMessage({ kind: fullKindOf(e), picked, ...(needBytes ? { needBytes } : {}), saveToFile: hasSavePicker() && !picked && kind !== 'clip' })
 }
 
 export type RenderJobDeps = {
@@ -227,13 +238,23 @@ export function createRenderJobs(deps: RenderJobDeps): StoreApi<RenderJobsState>
                         if (get().job?.id === id) set({ job: null })
                     } else {
                         finish('failed', e instanceof Error ? e.message : String(e))
-                        const error = isStorageFull(e) ? await storageFullMessage(await clearSavedParts().then(() => true, () => false)) : e instanceof Error ? e.message : String(e)
+                        const full = isStorageFull(e)
+                        const error = full ? fullMessage(e, req, kind) : e instanceof Error ? e.message : String(e)
+                        const fullNote = full ? `Disk full (browser error: ${browserErrorOf(e)})` : null
                         patch(id, { phase: 'failed', error, status: 'Render failed', finishedAt: deps.now() })
+                        // The engine's report (if it got that far) says the disk was full too; Copy diagnostics shows it.
+                        const reported = get().job?.id === id ? get().job?.diagnostics : null
+                        if (fullNote && reported && !reported.notes.includes(fullNote)) {
+                            const diagnostics = { ...reported, notes: [...reported.notes, fullNote] }
+                            saveLastReport(diagnostics)
+                            patch(id, { diagnostics })
+                        }
                         // A failure the engine never got to report (preparing the request, a file that cannot be written): still a report, and the last one.
                         if (get().job?.id === id && !get().job?.diagnostics) {
                             try {
                                 const d = new RenderDiagnostics({ kind, outputName: current?.outputName || 'export.mp4' })
                                 if (tellSlowStop) d.note(SLOW_STOP_NOTE)
+                                if (fullNote) d.note(fullNote)
                                 d.note('The export failed before the render engine started or reported')
                                 publishReport(d.report('failed', e), { onReport: (diagnostics) => patch(id, { diagnostics }) })
                             } catch { /* diagnostics must never hide the failure */ }

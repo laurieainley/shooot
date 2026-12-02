@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearUnitCache, importUnit, importedParts, opfsUnitStore, IMPORTED_KEEP_MS } from './unitCache'
+import { forgetAllPrepared } from '../prepare/prepared'
+import { takeDiskFull } from './diskFull'
+
+vi.mock('../prepare/prepared', async (orig) => ({ ...(await orig<typeof import('../prepare/prepared')>()), forgetAllPrepared: vi.fn() }))
+import { clearUnitCache, evictSavedParts, importUnit, importedParts, opfsUnitStore, IMPORTED_KEEP_MS } from './unitCache'
 import type { LogRecord } from './packetLog'
 
 // A small in-memory OPFS: files hold real bytes, so units round-trip through the store's own reader and writer.
@@ -166,5 +170,46 @@ describe('imported units (prepared on another device)', () => {
         expect(await importUnit(P1, records(3), meta)).toBe(true)
         expect(await importUnit(P2, records(2), meta)).toBe(true)
         expect(await importedParts()).toEqual({ device: 'iPhone', units: 2 })
+    })
+})
+
+describe('giving up saved parts on a full disk', () => {
+    it('should give up plain parts first and imported (phone) parts only when asked', async () => {
+        const root = install()
+        const store = opfsUnitStore()
+        await store.save(P1, records(2), { applied: [], video: meta.video, portable: P2 })
+        expect(await importUnit(P3, records(2), meta)).toBe(true)
+        expect(unitNames(root)).toHaveLength(4)
+        vi.mocked(forgetAllPrepared).mockClear()
+        expect(await evictSavedParts(false)).toBeGreaterThan(0)
+        expect(forgetAllPrepared).toHaveBeenCalledTimes(1) // the prepared share and the relink banner follow
+        expect(unitNames(root)).toEqual([`${P3}.bin`, `${P3}.json`])
+        expect(await evictSavedParts(true)).toBeGreaterThan(0)
+        expect(unitNames(root)).toEqual([])
+    })
+})
+
+describe('a full disk while storing a part', () => {
+    it('should be noted for the importer (the cache itself only says false)', async () => {
+        const root = install()
+        const nav = navigator as unknown as { storage: { getDirectory: () => Promise<unknown> } }
+        const real = nav.storage.getDirectory
+        void root
+        takeDiskFull()
+        nav.storage.getDirectory = async () => {
+            const walk = (h: Record<string, unknown>): Record<string, unknown> => ({
+                ...h,
+                getDirectoryHandle: async (...a: unknown[]) => walk(await (h.getDirectoryHandle as (...x: unknown[]) => Promise<Record<string, unknown>>)(...a)),
+                getFileHandle: async (...a: unknown[]) => {
+                    const f = await (h.getFileHandle as (...x: unknown[]) => Promise<Record<string, unknown>>)(...a)
+                    return { ...f, createWritable: async () => { throw new DOMException('state had changed since it was read from disk', 'InvalidStateError') } }
+                },
+            })
+            return walk(await real() as Record<string, unknown>)
+        }
+        async function* one(): AsyncGenerator<LogRecord> { yield { track: 0, key: true, timestamp: 0, duration: 0.03, data: new Uint8Array([1]) } }
+        expect(await opfsUnitStore().save('k'.repeat(64), one(), { applied: [], video: { codec: 'avc1', description: '' }, portable: 'a'.repeat(32) })).toBe(false)
+        expect(takeDiskFull()).toBe('disk')
+        expect(takeDiskFull()).toBeNull()
     })
 })

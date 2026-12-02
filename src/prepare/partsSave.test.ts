@@ -140,4 +140,19 @@ describe('Save prepared parts', () => {
         expect(partsSaveStore.getState()).toEqual({ phase: 'failed', text: 'A prepared part changed while the file was being made. Try saving again.' })
         expect(release).toHaveBeenCalledTimes(1)
     })
+
+    it('should say the picked place is full when the file cannot be written for want of room', async () => {
+        const full = new DOMException('An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.', 'InvalidStateError')
+        ;(globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = vi.fn(async () => ({ name: NAME, createWritable: async () => new WritableStream({ write: () => { throw full } }) }))
+        await savePreparedParts({ name: NAME, projectId: 'm1', kinds: ['fullMatch'] })
+        const s = partsSaveStore.getState()
+        expect(s.phase).toBe('failed')
+        expect((s as { text: string }).text).toMatch(/^The place you picked to save to is full\..*pick another place/)
+    })
+
+    it('should name the picked place when saving into it fails for want of room', async () => {
+        ;(globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = vi.fn(async () => ({ name: NAME, createWritable: async () => new WritableStream({ write: () => { throw new DOMException('over', 'QuotaExceededError') } }) }))
+        await savePreparedParts({ name: NAME, projectId: 'm1', kinds: ['fullMatch'] })
+        expect((partsSaveStore.getState() as { text: string }).text).toMatch(/^The place you picked to save to is full\./)
+    })
 })

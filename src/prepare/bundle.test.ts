@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { opfsUnitStore, importUnit, RENDER_VERSION } from '../render/unitCache'
 import type { LogRecord } from '../render/packetLog'
 import { buildBundle, importBundle, preparedSummary, readBundleHeader, readBundleProject, MAGIC, type BundleHeader } from './bundle'
+import { DiskFullError } from '../render/diskFull'
 import type { TransferPayload } from '../utils/projectTransfer'
 
 const MAGIC_TEXT = 'shooot-parts\n'
@@ -136,6 +137,28 @@ describe('prepared parts file', () => {
         expect(r.refused).toBeTruthy()
         expect(await readBundleHeader(new File(['hello'], 'x'))).toBeNull()
         await expect(importBundle(new File(['hello'], 'x'), () => undefined, new AbortController().signal)).rejects.toThrow(/prepared parts file/)
+    })
+    it('should say the disk is full when the parts cannot be written for want of it', async () => {
+        const root = install()
+        await prepared()
+        const file = new File([await buildBundle('p', opts)], 'x')
+        wipe(root)
+        // From here every write fails the way Chrome fails on a full disk.
+        const full = new DOMException('An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.', 'InvalidStateError')
+        const nav = navigator as unknown as { storage: { getDirectory: () => Promise<unknown> } }
+        const real = nav.storage.getDirectory
+        nav.storage.getDirectory = async () => {
+            const walk = (h: Record<string, unknown>): Record<string, unknown> => ({
+                ...h,
+                getDirectoryHandle: async (...a: unknown[]) => walk(await (h.getDirectoryHandle as (...x: unknown[]) => Promise<Record<string, unknown>>)(...a)),
+                getFileHandle: async (...a: unknown[]) => {
+                    const f = await (h.getFileHandle as (...x: unknown[]) => Promise<Record<string, unknown>>)(...a)
+                    return { ...f, createWritable: async () => { throw full } }
+                },
+            })
+            return walk(await real() as Record<string, unknown>)
+        }
+        await expect(importBundle(file, () => undefined, new AbortController().signal)).rejects.toBeInstanceOf(DiskFullError)
     })
     it('should leave no half unit when cancelled mid-import', async () => {
         const root = install()

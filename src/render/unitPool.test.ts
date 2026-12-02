@@ -87,4 +87,13 @@ describe('runPool', () => {
         await runPool({ jobs: [0, 1], width: 2, run, isAbort: abort, onFallback: () => undefined, order: (a, b) => a - b })
         expect(order.filter((x) => x >= 0)).toEqual([0, 1])
     })
+
+    it('should stop at once on a fatal failure: no one-at-a-time fallback, no retry', async () => {
+        const full = new Error('disk full')
+        const h = harness((job) => (job === 1 ? full : null))
+        let fell = false
+        await expect(runPool({ jobs: [0, 1, 2, 3], width: 2, run: h.run, isAbort: abort, isFatal: (e) => e === full, onFallback: () => { fell = true }, retrySerial: async () => true })).rejects.toBe(full)
+        expect(fell).toBe(false)
+        expect(h.attempts.get(1)).toBe(1)
+    })
 })

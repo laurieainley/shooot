@@ -8,6 +8,7 @@
 // `unitFacts` in transcodeEngine.ts (what only the engine knows: size, rate, bitrate, encoder, key frames, audio).
 // A wrong reuse is far worse than a miss, so anything unsure belongs in the key. A read problem anywhere is a miss.
 import { forgetAllPrepared } from '../prepare/prepared'
+import { noteDiskFull } from './diskFull'
 import { LogParser, encodeRecord, type LogRecord } from './packetLog'
 import { isSting, type GraphicsSpec, type OverlaySpec } from '../graphics/types'
 import type { Cut, RenderSource } from './types'
@@ -331,6 +332,32 @@ export async function clearUnitCache(): Promise<void> {
     } catch { /* no storage: nothing to clear */ }
 }
 
+/** Cached units in the order they are given up: plain ones (oldest first, the ones `spare` names after the rest), then imported ones, which cannot be made again here (and never a spared imported one). */
+async function evictionOrder(dir: DirHandle, spare: Set<string>): Promise<{ order: CacheEntry[]; imported: Set<string> }> {
+    const manifest = await readManifest(dir)
+    const imported = importedOf(manifest)
+    const entries = (await listEntries(dir, manifest)).filter((e) => !(spare.has(e.key) && imported.has(e.key)))
+    const by = (a: CacheEntry, b: CacheEntry): number => a.at - b.at || b.order - a.order
+    const plain = entries.filter((e) => !imported.has(e.key))
+    return { order: [...plain.filter((e) => !spare.has(e.key)).sort(by), ...plain.filter((e) => spare.has(e.key)).sort(by), ...entries.filter((e) => imported.has(e.key)).sort(by)], imported }
+}
+
+/**
+ * The disk is full and the browser's own numbers do not say by how much: gives up every saved part that can be made again here (`withImported`: the ones
+ * loaded from another device too, which only goes second). Returns bytes freed. Never throws.
+ */
+export async function evictSavedParts(withImported: boolean): Promise<number> {
+    const dir = await cacheDir(false)
+    if (!dir) return 0
+    try {
+        const { order, imported } = await evictionOrder(dir, new Set())
+        const drop = order.filter((e) => withImported || !imported.has(e.key))
+        await removeKeys(dir, drop.map((e) => e.key))
+        if (drop.length > 0) forgetAllPrepared() // as clearUnitCache: the prepared share and the relink banner must not claim parts that are gone
+        return drop.reduce((a, e) => a + e.bytes, 0)
+    } catch { return 0 }
+}
+
 /** Frees up to `need` bytes of site storage by evicting cached units, oldest first, sparing `spare` until nothing else is left. Returns bytes freed. */
 export async function evictForRoom(need: number, spare: Set<string> = new Set()): Promise<number> {
     const dir = await cacheDir(false)
@@ -340,17 +367,12 @@ export async function evictForRoom(need: number, spare: Set<string> = new Set())
         if (!quota) return 0
         let deficit = need - (quota - (usage ?? 0))
         if (deficit <= 0) return 0
-        const manifest = await readManifest(dir)
-        const imported = importedOf(manifest)
-        // Imported units go last (they cannot be made again here), and one this render will use never.
-        const entries = (await listEntries(dir, manifest)).filter((e) => !(spare.has(e.key) && imported.has(e.key)))
-        const by = (a: CacheEntry, b: CacheEntry): number => a.at - b.at || b.order - a.order
-        const plain = entries.filter((e) => !imported.has(e.key))
-        const order = [...plain.filter((e) => !spare.has(e.key)).sort(by), ...plain.filter((e) => spare.has(e.key)).sort(by), ...entries.filter((e) => imported.has(e.key)).sort(by)]
+        const { order } = await evictionOrder(dir, spare)
         const drop: string[] = []
         let freed = 0
         for (const e of order) { if (deficit <= 0) break; drop.push(e.key); deficit -= e.bytes; freed += e.bytes }
         await removeKeys(dir, drop)
+        if (drop.length > 0) forgetAllPrepared()
         return freed
     } catch { return 0 }
 }
@@ -434,7 +456,8 @@ export function opfsUnitStore(): UnitStore {
                 const j = await (await dir.getFileHandle(`${key}.json`, { create: true })).createWritable()
                 try { await j.write(JSON.stringify({ ...meta, bytes } satisfies UnitMeta)); await j.close() } catch (e) { await j.abort().catch(() => undefined); throw e }
                 return true
-            } catch {
+            } catch (e) {
+                noteDiskFull(e)
                 await removeKeys(dir, [key])
                 return false
             }
@@ -532,7 +555,8 @@ export function opfsUnitStore(): UnitStore {
                 if (!ok) { await mark(null); return false }
                 await mark((await (await dir.getFileHandle(`${portable}.bin`)).getFile()).size)
                 return true
-            } catch {
+            } catch (e) {
+                noteDiskFull(e)
                 await removeKeys(dir, [portable])
                 await mark(null).catch(() => undefined)
                 return false
