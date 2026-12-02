@@ -84,19 +84,11 @@ export type RenderJob = {
     finishedAt: number | null
 }
 
-/** Output sizes the browser's site quota may be below before a render could not fit whatever the disk has: 4 GB. Desktop Chrome gives a site a share of the disk (tens to hundreds of GB), WebKit more than a render needs; only a private window gets this little. */
-const LOW_QUOTA = 4e9
-
 /** The full-storage message for a failed render: the size is what the export needs free (about 2.2x the file for a download, which the browser also copies; 1.1x into a picked file). */
-async function fullMessage(e: unknown, req: RenderRequest | undefined, kind: JobKind): Promise<string> {
+function fullMessage(e: unknown, req: RenderRequest | undefined, kind: JobKind): string {
     const picked = !!req?.targetFile || (e instanceof DiskFullError && e.picked)
     const needBytes = req?.bytes ? req.bytes * (picked ? 1.1 : 2.2) : undefined
-    let lowQuota = false
-    try {
-        const { quota } = await navigator.storage.estimate()
-        lowQuota = !!quota && (quota < LOW_QUOTA || (needBytes !== undefined && quota < needBytes))
-    } catch { /* no estimate: no hint */ }
-    return storageFullMessage({ kind: fullKindOf(e), picked, ...(needBytes ? { needBytes } : {}), saveToFile: hasSavePicker() && !picked && kind !== 'clip', lowQuota })
+    return storageFullMessage({ kind: fullKindOf(e), picked, ...(needBytes ? { needBytes } : {}), saveToFile: hasSavePicker() && !picked && kind !== 'clip' })
 }
 
 export type RenderJobDeps = {
@@ -247,7 +239,7 @@ export function createRenderJobs(deps: RenderJobDeps): StoreApi<RenderJobsState>
                     } else {
                         finish('failed', e instanceof Error ? e.message : String(e))
                         const full = isStorageFull(e)
-                        const error = full ? await fullMessage(e, req, kind) : e instanceof Error ? e.message : String(e)
+                        const error = full ? fullMessage(e, req, kind) : e instanceof Error ? e.message : String(e)
                         const fullNote = full ? `Disk full (browser error: ${browserErrorOf(e)})` : null
                         patch(id, { phase: 'failed', error, status: 'Render failed', finishedAt: deps.now() })
                         // The engine's report (if it got that far) says the disk was full too; Copy diagnostics shows it.

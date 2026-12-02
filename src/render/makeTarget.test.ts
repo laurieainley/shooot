@@ -57,19 +57,19 @@ describe('makeTarget', () => {
 
     const chromeFull = () => new DOMException('An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.', 'InvalidStateError')
 
-    it('should call Chrome\'s InvalidStateError a full disk: plain parts first, then a fresh name, then phone parts, never "reload"', async () => {
+    it('should call Chrome\'s InvalidStateError a full disk: plain parts first, then a fresh name (still plain parts only), then phone parts and the same-again, never "reload"', async () => {
         const names: string[] = []
         stubRoot(async (...args: unknown[]) => { names.push(args[0] as string); throw chromeFull() })
         const err = await makeTarget('a.mp4').catch((e) => e)
         expect(err).toBeInstanceOf(OutputTargetError)
         expect(err).toBeInstanceOf(DiskFullError)
-        expect(String(err.message)).toMatch(/^Your computer's disk is full, or nearly/)
+        expect(String(err.message)).toMatch(/^This device's disk is full, or nearly/)
         expect(String(err.message)).not.toMatch(/reload/i)
         expect(err.browserError).toMatch(/InvalidStateError: .*read from disk/)
-        expect(names).toHaveLength(3)
+        expect(names).toHaveLength(4)
         expect(names[1]).toBe('a.mp4')
         expect(names[2]).not.toBe('a.mp4')
-        expect(vi.mocked(evictSavedParts).mock.calls.map((c) => c[0])).toEqual([false, true])
+        expect(vi.mocked(evictSavedParts).mock.calls.map((c) => c[0])).toEqual([false, false, true])
     })
 
     it('should word a quota error without "computer" and keep imported parts for the second try', async () => {

@@ -353,6 +353,7 @@ export async function evictSavedParts(withImported: boolean): Promise<number> {
         const { order, imported } = await evictionOrder(dir, new Set())
         const drop = order.filter((e) => withImported || !imported.has(e.key))
         await removeKeys(dir, drop.map((e) => e.key))
+        if (drop.length > 0) forgetAllPrepared() // as clearUnitCache: the prepared share and the relink banner must not claim parts that are gone
         return drop.reduce((a, e) => a + e.bytes, 0)
     } catch { return 0 }
 }
@@ -371,6 +372,7 @@ export async function evictForRoom(need: number, spare: Set<string> = new Set())
         let freed = 0
         for (const e of order) { if (deficit <= 0) break; drop.push(e.key); deficit -= e.bytes; freed += e.bytes }
         await removeKeys(dir, drop)
+        if (drop.length > 0) forgetAllPrepared()
         return freed
     } catch { return 0 }
 }

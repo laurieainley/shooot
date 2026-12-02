@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { forgetAllPrepared } from '../prepare/prepared'
 import { takeDiskFull } from './diskFull'
+
+vi.mock('../prepare/prepared', async (orig) => ({ ...(await orig<typeof import('../prepare/prepared')>()), forgetAllPrepared: vi.fn() }))
 import { clearUnitCache, evictSavedParts, importUnit, importedParts, opfsUnitStore, IMPORTED_KEEP_MS } from './unitCache'
 import type { LogRecord } from './packetLog'
 
@@ -177,7 +180,9 @@ describe('giving up saved parts on a full disk', () => {
         await store.save(P1, records(2), { applied: [], video: meta.video, portable: P2 })
         expect(await importUnit(P3, records(2), meta)).toBe(true)
         expect(unitNames(root)).toHaveLength(4)
+        vi.mocked(forgetAllPrepared).mockClear()
         expect(await evictSavedParts(false)).toBeGreaterThan(0)
+        expect(forgetAllPrepared).toHaveBeenCalledTimes(1) // the prepared share and the relink banner follow
         expect(unitNames(root)).toEqual([`${P3}.bin`, `${P3}.json`])
         expect(await evictSavedParts(true)).toBeGreaterThan(0)
         expect(unitNames(root)).toEqual([])

@@ -85,7 +85,7 @@ export async function savePreparedParts(o: { name: string; projectId: string | n
             set({ phase: 'saved', text: DOWNLOAD_STARTED, url, name: o.name })
         }
     } catch (e) {
-        set({ phase: 'failed', text: isDiskFullFromOpfs(e) ? storageFullMessage({ kind: fullKindOf(e) }) : e instanceof Error ? e.message : String(e) })
+        set({ phase: 'failed', text: isDiskFullFromOpfs(e) ? storageFullMessage({ kind: fullKindOf(e), picked: handle !== null }) : e instanceof Error ? e.message : String(e) })
     } finally {
         hold.release()
     }

@@ -132,25 +132,28 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
             const full = (e: unknown): DiskFullError => new DiskFullError(storageFullMessage({ kind: fullKindOf(e), picked: !!into }), errName(e), fullKindOf(e), !!into)
             // A picked file's place is not the browser's storage: never give up saved parts for it. Say which place is full.
             if (into) throw full(first)
-            try {
-                // Parts that can be made again go first (and old outputs), then the same name once more.
-                await evictSavedParts(false)
+            // Parts that can be made again go first (and old outputs); parts from another device are the very last thing given up.
+            const attempt = async (n: string, imported: boolean): Promise<Awaited<ReturnType<typeof open>>> => {
+                await evictSavedParts(imported)
                 await clearOldOutputs()
-                opened = await open(name)
-            } catch (second) {
-                if (!isDiskFullFromOpfs(second)) throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}; first try: ${errName(first)}).`)
+                return open(n)
+            }
+            const steps: [string, boolean][] = [[name, false], [freshName(name), false], [freshName(name), true]]
+            let last: unknown = first
+            let got: Awaited<ReturnType<typeof open>> | undefined
+            for (const [n, imported] of steps) {
                 try {
-                    // Still no: a stuck entry for this name is cheap to side-step with a fresh one; parts from another device go only now.
-                    await evictSavedParts(true)
-                    await clearOldOutputs()
-                    used = freshName(name)
-                    opened = await open(used)
-                    note?.(`Output target: OPFS file under a fresh name (first try: ${errName(first)})`)
-                } catch (third) {
-                    if (isDiskFullFromOpfs(third)) throw full(third)
-                    throw new OutputTargetError(`The browser could not open a file to render into (${errName(third)}; first try: ${errName(first)}).`)
+                    got = await attempt(n, imported)
+                    if (n !== name) { used = n; note?.(`Output target: OPFS file under a fresh name (first try: ${errName(first)})`) }
+                    last = null
+                    break
+                } catch (e) {
+                    last = e
+                    if (!isDiskFullFromOpfs(e)) throw new OutputTargetError(`The browser could not open a file to render into (${errName(e)}; first try: ${errName(first)}).`)
                 }
             }
+            if (!got) throw full(last)
+            opened = got
         } else {
             // The picked file cannot be written (permission lost, file locked or gone): say so, never fall back to memory for a file the user chose.
             if (into) throw new OutputTargetError(`Could not write to the file you picked (${errName(first)}). Pick it again, or choose another place.`)
