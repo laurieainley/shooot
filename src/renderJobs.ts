@@ -8,6 +8,8 @@ import { RenderDiagnostics, publishReport, saveLastReport, type DiagnosticsRepor
 import type { Cut, RenderFn, RenderGraphics, RenderSource, RenderTimeline } from './render/types'
 import { saveTimeline } from './renderTimelines'
 import { clearSavedParts, isStorageFull, storageFullMessage } from './render/storage'
+import { browserErrorOf } from './render/diskFull'
+import { hasSavePicker } from './utils/savePicker'
 import type { JobKind } from './render/renderJob'
 import type { RenderQuality } from './utils/renderSources'
 import type { OutputQuality } from './render/transcodePlan'
@@ -23,6 +25,8 @@ export type RenderRequest = {
     sources: RenderSource[]
     graphics?: RenderGraphics
     outputName: string
+    /** A rough size of the finished file (the export panel's estimate), so a full disk can say how much room to make. Left out when unknown. */
+    bytes?: number
     /** Identity of the plan (ExportPlan.signature): the real cut times of a finished render are kept under it. */
     signature?: string
     /** Save progress so the render can carry on after a reload. */
@@ -227,13 +231,23 @@ export function createRenderJobs(deps: RenderJobDeps): StoreApi<RenderJobsState>
                         if (get().job?.id === id) set({ job: null })
                     } else {
                         finish('failed', e instanceof Error ? e.message : String(e))
-                        const error = isStorageFull(e) ? await storageFullMessage(await clearSavedParts().then(() => true, () => false)) : e instanceof Error ? e.message : String(e)
+                        const full = isStorageFull(e)
+                        const error = full ? storageFullMessage(await clearSavedParts().then(() => true, () => false), { ...(req?.bytes ? { needBytes: req.bytes } : {}), saveToFile: hasSavePicker() && !req?.targetFile }) : e instanceof Error ? e.message : String(e)
+                        const fullNote = full ? `Disk full (browser error: ${browserErrorOf(e)})` : null
                         patch(id, { phase: 'failed', error, status: 'Render failed', finishedAt: deps.now() })
+                        // The engine's report (if it got that far) says the disk was full too; Copy diagnostics shows it.
+                        const reported = get().job?.id === id ? get().job?.diagnostics : null
+                        if (fullNote && reported && !reported.notes.includes(fullNote)) {
+                            const diagnostics = { ...reported, notes: [...reported.notes, fullNote] }
+                            saveLastReport(diagnostics)
+                            patch(id, { diagnostics })
+                        }
                         // A failure the engine never got to report (preparing the request, a file that cannot be written): still a report, and the last one.
                         if (get().job?.id === id && !get().job?.diagnostics) {
                             try {
                                 const d = new RenderDiagnostics({ kind, outputName: current?.outputName || 'export.mp4' })
                                 if (tellSlowStop) d.note(SLOW_STOP_NOTE)
+                                if (fullNote) d.note(fullNote)
                                 d.note('The export failed before the render engine started or reported')
                                 publishReport(d.report('failed', e), { onReport: (diagnostics) => patch(id, { diagnostics }) })
                             } catch { /* diagnostics must never hide the failure */ }

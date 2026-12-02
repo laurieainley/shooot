@@ -3,6 +3,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 vi.mock('./unitCache', () => ({ clearUnitCache: vi.fn(async () => undefined), unitCacheBytes: async () => 0 }))
 import { clearUnitCache } from './unitCache'
 import { makeTarget, OutputTargetError } from './sourceInput'
+import { DiskFullError } from './diskFull'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 
@@ -43,7 +44,7 @@ describe('makeTarget', () => {
 
     it('should throw the storage-full message when the quota error persists, never buffering', async () => {
         stubRoot(async () => { throw quota() })
-        await expect(makeTarget('a.mp4')).rejects.toThrow(/Not enough browser storage/)
+        await expect(makeTarget('a.mp4')).rejects.toThrow(/disk is full, or nearly/)
         await expect(makeTarget('a.mp4')).rejects.toBeInstanceOf(OutputTargetError)
     })
 
@@ -54,27 +55,64 @@ describe('makeTarget', () => {
         expect(t.target.constructor.name).toBe('StreamTarget')
     })
 
-    it('should retry under a fresh name when the entry for this name is stuck (InvalidStateError)', async () => {
+    const chromeFull = () => new DOMException('An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.', 'InvalidStateError')
+
+    it('should call Chrome\'s InvalidStateError a full disk: clear the cache, retry the same name once, never a fresh name or "reload"', async () => {
+        const names: string[] = []
+        stubRoot(async (...args: unknown[]) => { names.push(args[0] as string); throw chromeFull() })
+        const err = await makeTarget('a.mp4').catch((e) => e)
+        expect(err).toBeInstanceOf(OutputTargetError)
+        expect(err).toBeInstanceOf(DiskFullError)
+        expect(String(err.message)).toMatch(/disk is full, or nearly/)
+        expect(String(err.message)).not.toMatch(/reload/i)
+        expect(err.browserError).toMatch(/InvalidStateError: .*read from disk/)
+        expect(names).toEqual(['a.mp4', 'a.mp4'])
+        expect(clearUnitCache).toHaveBeenCalledTimes(1)
+    })
+
+    it('should recover when the disk-full error clears on the retry', async () => {
+        let calls = 0
+        stubRoot(async () => { if (calls++ === 0) throw chromeFull(); return goodHandle })
+        const t = await makeTarget('a.mp4')
+        expect(t.target.constructor.name).toBe('StreamTarget')
+    })
+
+    it('should call it a full disk when createWritable fails, and for a picked file', async () => {
+        stubRoot(async () => ({ createWritable: async () => { throw chromeFull() }, getFile: async () => new File([], 'x') }))
+        await expect(makeTarget('a.mp4')).rejects.toBeInstanceOf(DiskFullError)
+        await expect(makeTarget('a.mp4', { createWritable: async () => { throw quota() } } as unknown as FileSystemFileHandle)).rejects.toBeInstanceOf(DiskFullError)
+    })
+
+    it('should still retry under a fresh name for other errors', async () => {
         const names: string[] = []
         stubRoot(async (...args: unknown[]) => {
             const n = args[0] as string
             names.push(n)
-            if (n === 'a.mp4') throw new DOMException('state had changed since it was read from disk', 'InvalidStateError')
+            if (n === 'a.mp4') throw new DOMException('locked', 'NoModificationAllowedError')
             return goodHandle
         })
         const notes: string[] = []
-        const t = await makeTarget('a.mp4', undefined, (x) => notes.push(x))
-        expect(t.target.constructor.name).toBe('StreamTarget')
-        expect(names[0]).toBe('a.mp4')
+        await makeTarget('a.mp4', undefined, (x) => notes.push(x))
         expect(names.at(-1)).not.toBe('a.mp4')
-        expect(names.at(-1)).toMatch(/\.mp4$/)
-        expect(notes.join()).toMatch(/fresh name.*InvalidStateError/)
+        expect(notes.join()).toMatch(/fresh name.*NoModificationAllowedError/)
+    })
+
+    it('should turn a failure while writing or closing into a full-disk error', async () => {
+        const fail = { write: async () => { throw chromeFull() }, close: async () => { throw quota() }, abort: async () => undefined }
+        stubRoot(async () => ({ createWritable: async () => fail, getFile: async () => new File([], 'x') }))
+        const t = await makeTarget('a.mp4')
+        type Chunk = { type: 'write'; data: Uint8Array; position: number }
+        const stream = (t.target as unknown as { _writable: WritableStream<Chunk> })._writable
+        const writer = stream.getWriter()
+        await expect(writer.write({ type: 'write', data: new Uint8Array(4), position: 0 })).rejects.toBeInstanceOf(DiskFullError)
+        const w2 = (await makeTarget('b.mp4').then((x) => (x.target as unknown as { _writable: WritableStream<Chunk> })._writable.getWriter()))
+        await expect(w2.close()).rejects.toBeInstanceOf(DiskFullError)
     })
 
     it('should name the browser error when OPFS keeps failing, never buffering', async () => {
         stubRoot(async () => { throw new DOMException('locked', 'NoModificationAllowedError') })
         const p = makeTarget('a.mp4')
-        await expect(p).rejects.toThrow(/NoModificationAllowedError: locked.*reload.*Save to file/is)
+        await expect(p).rejects.toThrow(/NoModificationAllowedError: locked.*Reload this tab/is)
     })
 
     it('should turn a Blob RangeError on the memory result into a plain message', async () => {

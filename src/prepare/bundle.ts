@@ -4,6 +4,7 @@
 // relative to the end of the header. The writer composes a Blob of the cache's OPFS `File` objects (no second copy on disk); the reader streams
 // each unit through `importUnit`, so a unit is stored whole or not at all.
 import { RENDER_VERSION, isPortableKey, preparedUnits, readUnitFiles, importUnit, type CacheKind } from '../render/unitCache'
+import { DiskFullError, storageFullMessage, takeDiskFull } from '../render/diskFull'
 import { LogParser, type LogRecord } from '../render/packetLog'
 import { buildTransferPayload, decodeProject, encodeProject, type TransferPayload } from '../utils/projectTransfer'
 import { useAppState } from '../state'
@@ -174,8 +175,10 @@ export async function importBundle(file: File, onProgress: (doneBytes: number, t
             }
             if (parser.pending > 0 || count !== u.records) { bad = true; throw new Error('prepared part is damaged') }
         }
+        takeDiskFull()
         const ok = await importUnit(u.portable, records(), { applied: u.applied, video: { codec: u.codec, description: u.description }, device, batch, bytes: u.bytes })
         if (signal.aborted) { out.cancelled = true; if (ok) out.imported++; return out }
+        if (!ok && !bad && takeDiskFull()) throw new DiskFullError(storageFullMessage(), 'storing a prepared part failed') // the parts already stored stay; the rest would fail the same way
         if (ok) out.imported++
         else if (bad) out.skipped.damaged++
         else if ((await freeBytes()) !== null && (await freeBytes())! < u.bytes * 1.1) out.skipped.space++

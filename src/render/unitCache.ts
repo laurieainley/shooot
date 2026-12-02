@@ -8,6 +8,7 @@
 // `unitFacts` in transcodeEngine.ts (what only the engine knows: size, rate, bitrate, encoder, key frames, audio).
 // A wrong reuse is far worse than a miss, so anything unsure belongs in the key. A read problem anywhere is a miss.
 import { forgetAllPrepared } from '../prepare/prepared'
+import { noteDiskFull } from './diskFull'
 import { LogParser, encodeRecord, type LogRecord } from './packetLog'
 import { isSting, type GraphicsSpec, type OverlaySpec } from '../graphics/types'
 import type { Cut, RenderSource } from './types'
@@ -434,7 +435,8 @@ export function opfsUnitStore(): UnitStore {
                 const j = await (await dir.getFileHandle(`${key}.json`, { create: true })).createWritable()
                 try { await j.write(JSON.stringify({ ...meta, bytes } satisfies UnitMeta)); await j.close() } catch (e) { await j.abort().catch(() => undefined); throw e }
                 return true
-            } catch {
+            } catch (e) {
+                noteDiskFull(e)
                 await removeKeys(dir, [key])
                 return false
             }
@@ -532,7 +534,8 @@ export function opfsUnitStore(): UnitStore {
                 if (!ok) { await mark(null); return false }
                 await mark((await (await dir.getFileHandle(`${portable}.bin`)).getFile()).size)
                 return true
-            } catch {
+            } catch (e) {
+                noteDiskFull(e)
                 await removeKeys(dir, [portable])
                 await mark(null).catch(() => undefined)
                 return false

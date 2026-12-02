@@ -391,3 +391,36 @@ describe('render job timing log hook', () => {
         expect(store.getState().job?.phase).toBe('done')
     })
 })
+
+
+describe('a full disk', () => {
+    const chrome = () => new DOMException('An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.', 'InvalidStateError')
+    const run = async (e: unknown, r: Partial<RenderRequest> = {}) => {
+        const { store } = setup(async () => { throw e })
+        await store.getState().start({ kind: 'highlights', quality: 'full' }, async () => ({ ...req(), ...r }))
+        return store.getState().job!
+    }
+    afterEach(() => { delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker })
+    it('should say the disk is full with the size the request knows, never "reload"', async () => {
+        const job = await run(chrome(), { bytes: 2.41e9 })
+        expect(job.error).toMatch(/^Your computer's disk is full, or nearly\. Free up about 2\.5 GB and try again\./)
+        expect(job.error).not.toMatch(/reload/i)
+    })
+    it('should leave the size out when it is not known, and mention Save to file only where it exists', async () => {
+        expect((await run(chrome())).error).toMatch(/^Your computer's disk is full, or nearly\. Free up some space and try again\./)
+        ;(globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = () => undefined
+        expect((await run(chrome())).error).toMatch(/Save to file… needs less room/)
+        const picked = await run(chrome(), { targetFile: {} as FileSystemFileHandle })
+        expect(picked.error).not.toMatch(/Save to file/)
+    })
+    it('should note the browser error in the diagnostics (a failure the engine did not report)', async () => {
+        const job = await run(chrome())
+        expect(job.diagnostics?.notes.join('\n')).toMatch(/Disk full \(browser error: InvalidStateError: .*read from disk/)
+    })
+    it('should note it in the engine\'s own report too', async () => {
+        const report = { version: 1, kind: 'highlights', outputName: 'x', startedAt: 1, finishedAt: 2, outcome: 'failed', notes: ['Output target: OPFS file'] } as never
+        const { store } = setup(async (_c, _s, o) => { o.onDiagnostics?.(report); throw chrome() })
+        await store.getState().start({ kind: 'highlights', quality: 'full' }, async () => req())
+        expect(store.getState().job!.diagnostics?.notes.join('\n')).toMatch(/Disk full \(browser error: InvalidStateError/)
+    })
+})

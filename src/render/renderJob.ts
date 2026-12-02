@@ -4,6 +4,7 @@
 // the same render (same signature) carries on after the last finished unit; the logs are muxed into the MP4 at the end.
 import { del, get, set } from 'idb-keyval'
 import { LogParser, encodeRecord, type LogRecord } from './packetLog'
+import { guardDisk } from './diskFull'
 import type { CutTiming, GraphicsReport } from './types'
 
 /** Before jobs were kept per kind there was one job under this key and folder. */
@@ -140,8 +141,7 @@ export type UnitWriter = { write: (r: LogRecord) => Promise<void>; close: () => 
 export async function openUnit(kind: LogKind, index: number): Promise<UnitWriter> {
     const d = await dir(kind, true)
     if (!d) throw new Error('no storage for the render')
-    const handle = await d.getFileHandle(unitName(index), { create: true })
-    const writable = await handle.createWritable()
+    const writable = await guardDisk(async () => (await d.getFileHandle(unitName(index), { create: true })).createWritable())
     let parts: Uint8Array[] = []
     let size = 0
     const flush = async (): Promise<void> => {
@@ -151,7 +151,7 @@ export async function openUnit(kind: LogKind, index: number): Promise<UnitWriter
         for (const p of parts) { chunk.set(p, o); o += p.byteLength }
         parts = []
         size = 0
-        await writable.write(chunk)
+        await guardDisk(() => writable.write(chunk))
     }
     return {
         write: async (r) => {
@@ -160,7 +160,7 @@ export async function openUnit(kind: LogKind, index: number): Promise<UnitWriter
             size += rec.byteLength
             if (size >= FLUSH_BYTES) await flush()
         },
-        close: async () => { await flush(); await writable.close() },
+        close: async () => { await flush(); await guardDisk(() => writable.close()) },
         abort: async () => { await writable.abort().catch(() => undefined) },
     }
 }

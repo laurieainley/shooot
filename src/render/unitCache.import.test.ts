@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { takeDiskFull } from './diskFull'
 import { clearUnitCache, importUnit, importedParts, opfsUnitStore, IMPORTED_KEEP_MS } from './unitCache'
 import type { LogRecord } from './packetLog'
 
@@ -166,5 +167,30 @@ describe('imported units (prepared on another device)', () => {
         expect(await importUnit(P1, records(3), meta)).toBe(true)
         expect(await importUnit(P2, records(2), meta)).toBe(true)
         expect(await importedParts()).toEqual({ device: 'iPhone', units: 2 })
+    })
+})
+
+describe('a full disk while storing a part', () => {
+    it('should be noted for the importer (the cache itself only says false)', async () => {
+        const root = install()
+        const nav = navigator as unknown as { storage: { getDirectory: () => Promise<unknown> } }
+        const real = nav.storage.getDirectory
+        void root
+        takeDiskFull()
+        nav.storage.getDirectory = async () => {
+            const walk = (h: Record<string, unknown>): Record<string, unknown> => ({
+                ...h,
+                getDirectoryHandle: async (...a: unknown[]) => walk(await (h.getDirectoryHandle as (...x: unknown[]) => Promise<Record<string, unknown>>)(...a)),
+                getFileHandle: async (...a: unknown[]) => {
+                    const f = await (h.getFileHandle as (...x: unknown[]) => Promise<Record<string, unknown>>)(...a)
+                    return { ...f, createWritable: async () => { throw new DOMException('state had changed since it was read from disk', 'InvalidStateError') } }
+                },
+            })
+            return walk(await real() as Record<string, unknown>)
+        }
+        async function* one(): AsyncGenerator<LogRecord> { yield { track: 0, key: true, timestamp: 0, duration: 0.03, data: new Uint8Array([1]) } }
+        expect(await opfsUnitStore().save('k'.repeat(64), one(), { applied: [], video: { codec: 'avc1', description: '' }, portable: 'a'.repeat(32) })).toBe(false)
+        expect(takeDiskFull()).toBe(true)
+        expect(takeDiskFull()).toBe(false)
     })
 })

@@ -33,7 +33,7 @@ export async function requestFor(plan: ExportPlan, onGraphicsError: (reason: str
     // Re-encodes keep their finished parts, so the next export after a small edit only encodes what changed.
     const reuse = !withoutPrepared && plan.output && plan.resumable && plan.kind !== 'clip' ? await reuseKeysFor(plan) : undefined
     return {
-        cuts: plan.cuts, sources: plan.sources, outputName: plan.outputName, signature: plan.signature,
+        cuts: plan.cuts, sources: plan.sources, outputName: plan.outputName, signature: plan.signature, bytes: plan.bytes,
         ...(graphics ? { graphics } : {}),
         ...(plan.output ? { output: plan.output } : {}),
         ...(reuse ? { reuse } : {}),

@@ -19,6 +19,9 @@ describe('render storage', () => {
         expect(isStorageFull(new DOMException('x', 'QuotaExceededError'))).toBe(true)
         expect(isStorageFull(new Error('The operation failed because it would cause the application to exceed its storage quota.'))).toBe(true)
         expect(isStorageFull(new Error('decoder failed'))).toBe(false)
+        // Chrome's full-disk error from OPFS; a closed decoder's InvalidStateError is not a full disk
+        expect(isStorageFull(new DOMException('An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.', 'InvalidStateError'))).toBe(true)
+        expect(isStorageFull(new DOMException('Cannot call decode() on a closed codec', 'InvalidStateError'))).toBe(false)
     })
 
     it('should delete earlier renders but keep the given file and saved-progress folders', async () => {
@@ -28,11 +31,12 @@ describe('render storage', () => {
         expect([...left.keys()]).toEqual(['keep.mp4', 'render-job'])
     })
 
-    it('should explain with the browser\'s numbers', async () => {
-        vi.stubGlobal('navigator', { storage: { estimate: async () => ({ quota: 4e9, usage: 3.5e9 }) } })
-        const msg = await storageFullMessage()
-        expect(msg).toMatch(/not your disk/)
-        expect(msg).toMatch(/about 4\.0 GB and 0\.5 GB of that is free/)
+    it('should say the disk is full, with a size when it is known and Save to file only when it exists', async () => {
+        expect(storageFullMessage()).toBe('Your computer\'s disk is full, or nearly. Free up some space and try again.')
+        expect(storageFullMessage(false, { needBytes: 2.41e9 })).toMatch(/Free up about 2\.5 GB and try again\./)
+        expect(storageFullMessage(false, { needBytes: 2.41e9 })).not.toMatch(/Save to file|Reload/)
+        expect(storageFullMessage(false, { saveToFile: true })).toMatch(/Save to file… needs less room/)
+        expect(storageFullMessage(true)).toMatch(/saved parts of earlier exports were cleared/)
     })
 })
 
