@@ -54,6 +54,23 @@ describe('makeTarget', () => {
         expect(t.target.constructor.name).toBe('StreamTarget')
     })
 
+    it('should retry under a fresh name when the entry for this name is stuck (InvalidStateError)', async () => {
+        const names: string[] = []
+        stubRoot(async (...args: unknown[]) => {
+            const n = args[0] as string
+            names.push(n)
+            if (n === 'a.mp4') throw new DOMException('state had changed since it was read from disk', 'InvalidStateError')
+            return goodHandle
+        })
+        const notes: string[] = []
+        const t = await makeTarget('a.mp4', undefined, (x) => notes.push(x))
+        expect(t.target.constructor.name).toBe('StreamTarget')
+        expect(names[0]).toBe('a.mp4')
+        expect(names.at(-1)).not.toBe('a.mp4')
+        expect(names.at(-1)).toMatch(/\.mp4$/)
+        expect(notes.join()).toMatch(/fresh name.*InvalidStateError/)
+    })
+
     it('should name the browser error when OPFS keeps failing, never buffering', async () => {
         stubRoot(async () => { throw new DOMException('locked', 'NoModificationAllowedError') })
         const p = makeTarget('a.mp4')
