@@ -77,16 +77,18 @@ export const fullKindOf = (e: unknown): FullKind => (e instanceof DiskFullError 
 /**
  * What to tell the user. `needBytes`: roughly how much must be free for this export (the caller works it out; the number is left out when it is not known).
  * `kind`: 'disk' only for Chrome's disk-full error; anything else may be the site's own share, and may be a phone, so it does not say "computer".
- * `picked`: the render was writing into a place the user chose. `saveToFile`: the browser can save straight to a file (mentioned as needing less room, never as a cure).
+ * `picked`: the render was writing into a place the user chose. `saveToFile`: the browser can save straight to a file (mentioned as needing less room, never as a cure);
+ * a string names the button (Render and save… on a computer), true is "Save to file…".
  */
-export function storageFullMessage(o: { kind?: FullKind; needBytes?: number; picked?: boolean; saveToFile?: boolean } = {}): string {
+export function storageFullMessage(o: { kind?: FullKind; needBytes?: number; picked?: boolean; saveToFile?: boolean | string } = {}): string {
+    const save = o.saveToFile ? ` ${o.saveToFile === true ? 'Save to file…' : o.saveToFile} needs less room than a download.` : ''
     const size = roughSize(o.needBytes).replace(/^about /, '')
     const need = size ? ` This export needs about ${size} free.` : ''
     if (o.picked) return `The place you picked to save to is full.${need} Free up some space there, or pick another place, and try again.`
     if (o.kind === 'storage') {
         return `There isn't enough storage space for this export.${need} Free up some space on this device and try again.`
-            + (o.saveToFile ? ' Save to file… needs less room than a download.' : '')
+            + save
             + ' If this is a private window, use a normal one: private windows get much less room.'
     }
-    return `This device's disk is full, or nearly.${need} Free up some space and try again.` + (o.saveToFile ? ' Save to file… needs less room than a download.' : '')
+    return `This device's disk is full, or nearly.${need} Free up some space and try again.${save}`
 }

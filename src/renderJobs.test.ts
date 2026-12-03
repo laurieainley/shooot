@@ -409,15 +409,27 @@ describe('a full disk', () => {
         const picked = await run(new DiskFullError('x', 'e', 'disk', true), { bytes: 2.41e9, targetFile: {} as FileSystemFileHandle })
         expect(picked.error).toMatch(/^The place you picked to save to is full\. This export needs about 2\.7 GB free\./)
     })
+    it('should not blame the picked place when a resumable render into it filled the disk with its saved parts', async () => {
+        ;(globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = () => undefined
+        const resumable = { signature: 's', kind: 'highlights' as const }
+        const job = await run(new DiskFullError('x', 'e', 'disk', false), { bytes: 2.41e9, targetFile: {} as FileSystemFileHandle, resumable })
+        expect(job.error).toBe('This device\'s disk is full, or nearly. This export needs about 2.7 GB free. Free up some space and try again.')
+        const into = await run(new DiskFullError('x', 'e', 'disk', true), { bytes: 2.41e9, targetFile: {} as FileSystemFileHandle, resumable })
+        expect(into.error).toMatch(/^The place you picked to save to is full\./)
+    })
     it('should leave the size out when it is not known, and mention Save to file only where it exists and has a button', async () => {
         expect((await run(chrome())).error).toBe('This device\'s disk is full, or nearly. Free up some space and try again.')
         ;(globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = () => undefined
+        // On a computer the save button is the main one, Render and save…; on a touch screen it is still Save to file…
+        expect((await run(chrome())).error).toMatch(/Render and save… needs less room/)
+        vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === '(pointer: coarse)' }))
         expect((await run(chrome())).error).toMatch(/Save to file… needs less room/)
+        vi.unstubAllGlobals()
         const picked = await run(chrome(), { targetFile: {} as FileSystemFileHandle })
-        expect(picked.error).not.toMatch(/Save to file/)
+        expect(picked.error).not.toMatch(/Save to file|Render and save/)
         const { store } = setup(async () => { throw chrome() })
         await store.getState().start({ kind: 'clip', quality: 'full' }, async () => req())
-        expect(store.getState().job!.error).not.toMatch(/Save to file/)
+        expect(store.getState().job!.error).not.toMatch(/Save to file|Render and save/)
     })
     it('should word a quota error for any device, with the private window as an if (and not for the disk-full error)', async () => {
         const quota = () => new DOMException('over', 'QuotaExceededError')

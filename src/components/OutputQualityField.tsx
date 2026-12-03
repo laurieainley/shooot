@@ -9,8 +9,11 @@ interface OutputQualityFieldProps {
     options: QualityOption[]
     /** The option in use (after availability and storage fit). */
     effective: OutputQuality
-    /** "Save to file…" is offered: options greyed out only for lack of storage can still be picked (it needs none), and `selected` is the one shown. */
-    saveToFile?: { selected: OutputQuality }
+    /**
+     * Saving into a picked file is offered: options greyed out only for lack of storage can still be picked (that save writes straight into the
+     * file), and `selected` is the one shown. `first`: it is the main button, Render and save… (else the quiet Save to file…).
+     */
+    saveToFile?: { selected: OutputQuality; first?: boolean }
     onChange: (q: OutputQuality) => void
     /** Said when the choice was changed for lack of storage. */
     fitNote?: string | null
@@ -48,7 +51,9 @@ export function OutputQualityField({ name, options, effective, saveToFile, onCha
                 </ul>
             )}
             {fitNote && <span role="note" className="export-hint">{fitNote}</span>}
-            {saveToFile && saveToFile.selected !== effective && <span role="note" className="export-hint">{QUALITY_LABEL[saveToFile.selected]} is too big for the Render button; only Save to file… can write it.</span>}
+            {saveToFile && saveToFile.selected !== effective && <span role="note" className="export-hint">{saveToFile.first
+                ? `${QUALITY_LABEL[saveToFile.selected]} is too big for this browser’s storage: only Render and save… can write it.`
+                : `${QUALITY_LABEL[saveToFile.selected]} is too big for the Render button; only Save to file… can write it.`}</span>}
             {children}
         </fieldset>
     )

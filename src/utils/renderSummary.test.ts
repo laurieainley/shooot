@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { clipsSummary, fullMatchSummary, graphicsSummary, qualityShortReason, renderButtonLabel, renderSummaryLine, renderTimeText } from './renderSummary'
+import { clipsSummary, fullMatchSummary, graphicsSummary, qualityShortReason, renderAndSaveLabel, renderButtonLabel, renderSummaryLine, renderTimeText, saveToFileHint } from './renderSummary'
 import type { QualityOption } from './outputQuality'
 
 const MB = 1024 ** 2
@@ -36,6 +36,20 @@ describe('renderButtonLabel', () => {
         expect(renderButtonLabel('highlights', 'original')).toBe('Render highlights')
         expect(renderButtonLabel('highlights', '1080p')).toBe('Render highlights · 1080p')
         expect(renderButtonLabel('full match', '4k')).toBe('Render full match · 4K')
+    })
+})
+
+describe('renderAndSaveLabel', () => {
+    it('should keep it short and add the quality unless Original', () => {
+        expect(renderAndSaveLabel('original')).toBe('Render and save…')
+        expect(renderAndSaveLabel('4k')).toBe('Render and save… · 4K')
+    })
+})
+
+describe('saveToFileHint', () => {
+    it('should promise a resume only when the file is built in browser storage first', () => {
+        expect(saveToFileHint(false)).toBe('Saves into a file you choose, with no download afterwards. Picks up where it left off if interrupted.')
+        expect(saveToFileHint(true)).toBe('Writes straight into a file you choose, with no browser storage. Can’t resume if interrupted.')
     })
 })
 

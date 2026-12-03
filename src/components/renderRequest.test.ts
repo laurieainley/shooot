@@ -3,18 +3,19 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderJobs, resetRenderJobs } from '../renderJobs'
 import type { ExportPlan } from '../utils/exportPlans'
 
-vi.mock('../render', () => ({ renderReel: vi.fn() }))
+const renderReel = vi.fn<(...a: unknown[]) => Promise<File>>(async () => new File(['x'], 'match.mp4'))
+vi.mock('../render', () => ({ renderReel: (...a: unknown[]) => renderReel(...a) }))
 vi.mock('../graphics/prepare', () => ({ prepareSpec: vi.fn(async () => undefined) }))
 vi.mock('../graphics/logoStore', () => ({ loadCustomLogo: vi.fn(async () => null) }))
 
-import { reuseKeysFor, saveExportToFile, startExport } from './renderRequest'
+import { resumeIntoFile, reuseKeysFor, saveExportToFile, startExport } from './renderRequest'
 import { partsSaveStore } from '../prepare/partsSave'
 import { toastStore } from '../toasts'
 
 const plan = { cuts: [{ sourceIndex: 0, startSec: 0, endSec: 1 }], sources: [], outputName: 'match.mp4', signature: 's', kind: 'fullMatch', spec: undefined } as unknown as ExportPlan
 
 describe('saveExportToFile', () => {
-    beforeEach(() => { resetRenderJobs() })
+    beforeEach(() => { resetRenderJobs(); renderReel.mockClear() })
 
     it('should end as a Failed export with the reason when the save dialog itself fails', async () => {
         vi.stubGlobal('showSaveFilePicker', async () => { throw new DOMException('Not allowed', 'SecurityError') })
@@ -29,6 +30,51 @@ describe('saveExportToFile', () => {
         await saveExportToFile('fullMatch', plan, true)
         expect(renderJobs().getState().job).toBeNull()
         vi.unstubAllGlobals()
+    })
+    it('should open the picker inside the click (before any await), then render resumably into the picked file', async () => {
+        const handle = { name: 'mine.mp4' }
+        const picker = vi.fn(async () => handle)
+        vi.stubGlobal('showSaveFilePicker', picker)
+        const going = saveExportToFile('fullMatch', { ...plan, resumable: true } as ExportPlan, true)
+        expect(picker).toHaveBeenCalledTimes(1) // synchronously, while the click's user activation lasts
+        await going
+        await vi.waitFor(() => expect(renderReel).toHaveBeenCalled())
+        const opts = renderReel.mock.calls.at(-1)![2] as { experiments: { targetFile: unknown }; resumable?: unknown }
+        expect(opts.experiments.targetFile).toBe(handle)
+        expect(opts.resumable).toEqual({ signature: 's', kind: 'fullMatch' })
+        vi.unstubAllGlobals()
+    })
+    it('should write straight into the file, not resumably, when it is too big for the browser’s storage', async () => {
+        vi.stubGlobal('showSaveFilePicker', async () => ({ name: 'mine.mp4' }))
+        await saveExportToFile('fullMatch', { ...plan, resumable: true } as ExportPlan, true, { direct: true })
+        await vi.waitFor(() => expect(renderReel).toHaveBeenCalled())
+        const opts = renderReel.mock.calls.at(-1)![2] as { experiments: { targetFile: { name: string } }; resumable?: unknown }
+        expect(opts.experiments.targetFile.name).toBe('mine.mp4')
+        expect(opts.resumable).toBeUndefined()
+        vi.unstubAllGlobals()
+    })
+})
+
+describe('resumeIntoFile', () => {
+    beforeEach(() => { resetRenderJobs(); renderReel.mockClear() })
+    const handle = (perm: 'granted' | 'denied') => ({
+        name: 'mine.mp4',
+        queryPermission: vi.fn(async () => 'prompt'),
+        requestPermission: vi.fn(async () => perm),
+        getFile: vi.fn(async () => new File([], 'mine.mp4')),
+    }) as unknown as FileSystemFileHandle
+    it('should carry on into the same file once it may write there', async () => {
+        const h = handle('granted')
+        expect(await resumeIntoFile('fullMatch', { ...plan, resumable: true } as ExportPlan, h, true)).toBe(true)
+        await vi.waitFor(() => expect(renderReel).toHaveBeenCalled())
+        const opts = renderReel.mock.calls[0][2] as { experiments: { targetFile: unknown }; resumable?: unknown }
+        expect(opts.experiments.targetFile).toBe(h)
+        expect(opts.resumable).toEqual({ signature: 's', kind: 'fullMatch' })
+    })
+    it('should start nothing (never a download) when it may not write there', async () => {
+        expect(await resumeIntoFile('fullMatch', { ...plan, resumable: true } as ExportPlan, handle('denied'), true)).toBe(false)
+        expect(renderJobs().getState().job).toBeNull()
+        expect(renderReel).not.toHaveBeenCalled()
     })
 })
 

@@ -15,14 +15,18 @@ import { takeBaseline } from '../prepare/baseline'
 import { buildReuseKeys, footageFingerprint, logoFingerprint } from '../render/unitCache'
 import { loadCustomLogo } from '../graphics/logoStore'
 import { askNotifyPermission } from './notify'
-import { pickSaveFile } from '../utils/savePicker'
+import { canWriteTo, pickSaveFile } from '../utils/savePicker'
+
+/** A file the user picked to render into; `direct`: too big for the browser's storage, so written as it goes (not resumable). */
+export type SaveTarget = { file: FileSystemFileHandle; direct?: boolean }
 
 /**
  * Prepares a plan's graphics and turns it into a render request; a graphics problem only costs the graphics.
- * With `targetFile` the render is not resumable (a journal stages its data in browser storage): it streams into the file, reading parts the cache holds
- * but keeping none. `withoutPrepared`: the unit cache is off (the comparison baseline).
+ * `save`: render into this picked file. It stays resumable (the units are journaled in browser storage and written into the file at the
+ * end, each deleted as it is copied), unless `direct`: a file too big for the browser's storage streams straight into the file and can't
+ * resume. `withoutPrepared`: the unit cache is off (the comparison baseline).
  */
-export async function requestFor(plan: ExportPlan, onGraphicsError: (reason: string) => void, targetFile?: FileSystemFileHandle, withoutPrepared = false): Promise<RenderRequest> {
+export async function requestFor(plan: ExportPlan, onGraphicsError: (reason: string) => void, save?: SaveTarget, withoutPrepared = false): Promise<RenderRequest> {
     // No WebCodecs (older Safari): skip the graphics up front with a clear reason; the plain reel is stream-copied.
     const support = graphicsSupport(globalThis as unknown as Record<string, unknown>)
     if (!support.ok && plan.spec) onGraphicsError(support.message ?? 'graphics are not available in this browser')
@@ -37,9 +41,9 @@ export async function requestFor(plan: ExportPlan, onGraphicsError: (reason: str
         ...(graphics ? { graphics } : {}),
         ...(plan.output ? { output: plan.output } : {}),
         ...(reuse ? { reuse } : {}),
-        ...(targetFile ? { targetFile } : {}),
+        ...(save ? { targetFile: save.file } : {}),
         ...(withoutPrepared ? { withoutPrepared } : {}),
-        ...(!targetFile && plan.resumable && plan.kind !== 'clip' ? { resumable: { signature: plan.signature, kind: plan.kind } } : {}),
+        ...(!save?.direct && plan.resumable && plan.kind !== 'clip' ? { resumable: { signature: plan.signature, kind: plan.kind } } : {}),
     }
 }
 
@@ -60,7 +64,7 @@ export async function reuseKeysFor(plan: ExportPlan): Promise<ReuseKeys | undefi
  * Starts the plan's render in the app's render manager (asks for notification permission first on long renders).
  * The background preparer stops from the click and the render waits until it has; `withoutPrepared` runs with the unit cache off (the comparison baseline).
  */
-export function startExport(kind: JobKind, quality: 'full' | 'preview', plan: ExportPlan, long: boolean, targetFile?: FileSystemFileHandle, withoutPrepared = false): void {
+export function startExport(kind: JobKind, quality: 'full' | 'preview', plan: ExportPlan, long: boolean, save?: SaveTarget, withoutPrepared = false): void {
     // The parts file being written points at the cache's own parts (the buttons are disabled meanwhile; a shortcut or a clip may still ask).
     if (isSavingParts()) { showToast('Saving prepared parts — export in a moment'); return }
     if (long) askNotifyPermission() // inside the click
@@ -70,8 +74,8 @@ export function startExport(kind: JobKind, quality: 'full' | 'preview', plan: Ex
     const output = plan.output?.quality ?? 'original'
     void jobs.start({ kind, quality, output }, async () => {
         await hold.idle
-        const req = await requestFor(plan, (reason) => jobs.setReport({ applied: [], skipped: [{ label: 'Graphics', reason }] }), targetFile, withoutPrepared)
-        return { ...req, onFinish: (end) => logExport(plan, !!targetFile, withoutPrepared, end) }
+        const req = await requestFor(plan, (reason) => jobs.setReport({ applied: [], skipped: [{ label: 'Graphics', reason }] }), save, withoutPrepared)
+        return { ...req, onFinish: (end) => logExport(plan, !!save, withoutPrepared, end) }
     }).finally(hold.release)
 }
 
@@ -91,8 +95,11 @@ function logExport(plan: ExportPlan, toFile: boolean, withoutPrepared: boolean, 
     } catch { /* the log never gets in the way */ }
 }
 
-/** "Save to file…": asks where to save (call it inside the click), then renders straight into that file. Does nothing if the picker is cancelled. */
-export async function saveExportToFile(kind: JobKind, plan: ExportPlan, long: boolean, withoutPrepared = false): Promise<void> {
+/**
+ * Render and save… / Save to file…: asks where to save (call it inside the click: the picker opens before any await), then renders into
+ * that file. Does nothing if the picker is cancelled. `direct`: the file is too big for the browser's storage (see SaveTarget).
+ */
+export async function saveExportToFile(kind: JobKind, plan: ExportPlan, long: boolean, o: { direct?: boolean } = {}): Promise<void> {
     let handle: FileSystemFileHandle | null
     try {
         handle = await pickSaveFile(plan.outputName)
@@ -101,5 +108,16 @@ export async function saveExportToFile(kind: JobKind, plan: ExportPlan, long: bo
         void renderJobs().getState().start({ kind, quality: 'full', output: plan.output?.quality ?? 'original' }, async () => { throw new Error(`Could not open the save dialog: ${e instanceof Error ? e.message : String(e)}`) })
         return
     }
-    if (handle) startExport(kind, 'full', plan, long, handle, withoutPrepared)
+    if (handle) startExport(kind, 'full', plan, long, { file: handle, ...(o.direct ? { direct: true } : {}) })
+}
+
+/**
+ * Resumes a render that was saving into a picked file (its handle was kept with the job), from the click: asks again for permission to
+ * write there if the browser needs it. False, with nothing started, when it may not write there or the file has gone: the caller asks
+ * where to save instead (never a download behind the user's back).
+ */
+export async function resumeIntoFile(kind: JobKind, plan: ExportPlan, file: FileSystemFileHandle, long: boolean): Promise<boolean> {
+    if (!(await canWriteTo(file))) return false
+    startExport(kind, 'full', plan, long, { file })
+    return true
 }

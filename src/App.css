@@ -1342,6 +1342,8 @@ html:has(.player-container--immersive), body:has(.player-container--immersive) {
 .export-disclosure__body { display: flex; flex-direction: column; gap: 8px; padding: 4px 0 14px; }
 @media (prefers-reduced-motion: reduce) { .export-disclosure__chevron { transition: none; } }
 .render-estimate { text-align: center; }
+/* The second export button (the download beside Render and save…, or Save to file…) is as tall as the main one: 44px with a mouse too. */
+.export-alt { min-height: 44px; }
 .quality-field { margin: 0; }
 .quality-field .segmented--quality { display: flex; width: 100%; }
 .segmented--quality .segmented__option { flex: 1; }

@@ -21,7 +21,7 @@ import { DEFAULT_COEF, WorkMeter, cutShare, detectDeviceClass, factsOfSource, pl
 import { tightenOverlays } from './tightOverlays'
 import { encodeReplayAudio } from './replayAudio'
 import { makeSilentAudio, type SilentAudio } from './silentAudio'
-import { type JobKind, canJournal, claimJournal, ownsJournal, discardJob, loadJob, openUnit, saveJob, type JobState, type UnitWriter } from './renderJob'
+import { type JobKind, canJournal, claimJournal, ownsJournal, discardJob, loadJob, openUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
 import type { Cut, CutTiming, GraphicsReport, RenderCard, RenderFn, RenderGraphics, RenderOptions, RenderOverlay, RenderSource } from './types'
 
 const OUTPUT_NAME = 'highlights.mp4'
@@ -249,7 +249,9 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
             const prev = await loadJob(jobKind)
             const same = prev && prev.signature === opts.resumable.signature && prev.graphics === !!run && prev.unitCount === cuts.length + 2
             if (same && prev.unitsDone > 0) {
-                journal = { state: prev }
+                // The units are saved in browser storage; the file they end up in is whichever this run was given (a picked file, or none).
+                journal = { state: withTarget(prev, opts.experiments?.targetFile) }
+                await saveJob(journal.state)
                 startUnit = prev.unitsDone
                 if (prev.timings?.length === cuts.length) timings = prev.timings
                 else timingsKnown = false // saved by an older version: the finished cuts' places are not known
@@ -259,6 +261,7 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
                     kind: opts.resumable.kind, signature: opts.resumable.signature, outputName, graphics: !!run,
                     unitsDone: 0, unitCount: cuts.length + 2, cursor: 0, done: 0, total, copied: false, report: null,
                     video: vConfig, audio: aConfig, updatedAt: Date.now(),
+                    ...(opts.experiments?.targetFile ? { targetFile: opts.experiments.targetFile } : {}),
                 }
                 await saveJob(state)
                 journal = { state }

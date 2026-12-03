@@ -58,5 +58,14 @@ export const QUALITY_EXPLANATION: Record<OutputQuality, string> = {
     '1080p': 'Re-encoded to H.264 1080p, cut exactly at each clip. Smallest file.',
 }
 
-/** The line under the "Save to file…" button. */
-export const SAVE_TO_FILE_HINT = 'Writes straight to a file you choose — no browser storage. Chrome/Edge on a computer. Can’t resume if interrupted.'
+/** The button that picks a file first and renders into it (the main one on a computer with Chrome / Edge): "Render and save…", "Render and save… · 4K". */
+export function renderAndSaveLabel(quality: OutputQuality): string {
+    return `Render and save…${quality === 'original' ? '' : ` · ${QUALITY_LABEL[quality]}`}`
+}
+
+/** The line under the save button. `direct`: too big for the browser's storage, so written as it goes and not resumable. */
+export function saveToFileHint(direct: boolean): string {
+    return direct
+        ? 'Writes straight into a file you choose, with no browser storage. Can’t resume if interrupted.'
+        : 'Saves into a file you choose, with no download afterwards. Picks up where it left off if interrupted.'
+}

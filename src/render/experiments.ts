@@ -14,7 +14,7 @@ export type RenderExperiments = {
     decodeAhead?: number
     /** #2: false turns the unit cache off for this render (it is on whenever the caller supplies `RenderOptions.reuse`). */
     unitCache?: boolean
-    /** #4: write the final MP4 straight into this user-chosen file instead of OPFS. The editor's "Save to file…" uses it too, with a non-resumable render (a journaled one stages every unit in OPFS). */
+    /** #4: write the final MP4 straight into this user-chosen file instead of OPFS. The editor's Render and save… / "Save to file…" use it too: with `resumable` the units are journaled in OPFS and muxed into this file at the end; without (too big for browser storage, Original highlights) it streams straight in. */
     targetFile?: FileSystemFileHandle
     /** #6: Original highlights only re-encode the GOPs under the part of an overlay that is actually visible. */
     tightSpans?: boolean

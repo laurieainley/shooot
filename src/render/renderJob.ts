@@ -41,6 +41,16 @@ export type JobState = {
     unitVideo?: ({ codec: string; description: Uint8Array } | null)[]
     audio: AudioDecoderConfig | null
     updatedAt: number
+    /** The file the user picked to save into (Render and save… / Save to file…): IndexedDB keeps the handle, so a resume after a reload writes there too. */
+    targetFile?: FileSystemFileHandle
+}
+
+/** The job, saving into `file` from now on (a resumed render may have been given another file, or none: a download). */
+export function withTarget(state: JobState, file: FileSystemFileHandle | undefined): JobState {
+    const next: JobState = { ...state }
+    if (file) next.targetFile = file
+    else delete next.targetFile
+    return next
 }
 
 /** Moves a job saved under the old single key to its kind's key and folder (only the legacy job of this kind). */
