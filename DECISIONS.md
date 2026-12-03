@@ -9,6 +9,22 @@ Decisions made before 2026-10-11 are only in the specs' "Decisions" sections; th
 
 ---
 
+## 2026-12-03 — Renders that fit the disk; Render and save… is the main export on desktop Chrome/Edge (user + agent)
+- **Why:** a 3 GB Original highlights render failed on the user's Mac with 2.2 GB free. On a full disk Chrome fails OPFS opens with
+  `InvalidStateError` ("state had changed since it was read from disk", every name) or `QuotaExceededError`, and wipes the site's whole
+  OPFS when the disk fills mid-write (reproduced on a filled disk image). A render needed ~3× its size: OPFS file, a full copy to
+  rewrite the moov (`keepExistingData`, added 2026-11-11), the download.
+- **Decision (user):** make saving straight into a picked file the main export where the browser allows it; fix the moov copy.
+- **Agent calls:** the Apple sample entries are built as the file is written (mediabunny `onMoov`, pinned 1.61.0), never by reopening
+  the file. Storage errors say what is full ("This device's disk…", "There isn't enough storage space… If this is a private window…",
+  "The place you picked…") and what the export needs (≈2.2× output for a download, 1.1× for a picked file). Plain saved parts are
+  evicted before phone (imported) parts; a picked file never evicts. Saves stay journaled (resume and phone parts work) except Original
+  highlights and files too big for browser storage. Any record pointing into OPFS (saved job, cache manifest, prepared %) is checked
+  before use; a job whose units are gone starts again with a note. A final copy that fails after deleting units discards the job and
+  says so (keeping units until close would double peak disk use; re-making only deleted units needs non-prefix resume).
+- **Where:** plan `docs/superpowers/plans/2026-12-02-render-disk-space.md`; merges of `perf/moov-first`, `fix/disk-full`,
+  `feat/save-default`, `fix/storage-wipe` (2026-12-02/03).
+
 ## 2026-11-10 — Prepare on the go: encode in the pub on a phone/iPad, finish on the Mac (user + agent)
 - **Decision (user):** 4K is the export to optimise (Original too big to upload, 1080p loses the far goal); no YouTube API upload.
   Prepare on the phone (Pixel 9 Pro) or iPad in the pub with the screen on; carry prepared parts to the Mac on the microSD card; the

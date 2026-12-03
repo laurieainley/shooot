@@ -303,13 +303,18 @@ npm run lint       # baseline: 12 known problems — add none
     WebCodecs card is often 5.0. A lower-level sample entry → black picture in QuickTime after the card;
   - re-encoded overlay bitrate is capped at the entry level's maximum (`maxBitrateForLevel`);
   - AVFoundation configures from the sample entry, not in-band sets — test exports in QuickTime/Preview, not only
-    Chrome/ffmpeg. A durable fix for very different sources may need multiple sample descriptions (not built yet).
+    Chrome/ffmpeg. Spliced files get one sample entry per distinct parameter-set set (`render/sampleEntries.ts`).
+  - **Sample entries are written with the file, never by reopening it:** `makeTarget` returns the `Mp4OutputFormat` (its `onMoov`
+    hands over the moov) and `videoSource()` (records each key frame's in-band sets); the sink writes the split moov on close. Reopening
+    with `keepExistingData` makes Chrome copy the whole file first (≈4 s/GB and 2× disk). Mediabunny is pinned exactly because this
+    relies on when `onMoov` fires (`moovFirst.test.ts` guards it). Every caller of `makeTarget` must use its `format` and `videoSource`.
   - **Units from different H.264 encoders** (journaled re-encodes only; `render/encoderJoin.ts`; spike `spikes/handoff.ts` on
     `spike/handoff`): each unit keeps its own avcC (journal `unitVideo`, cache meta). At the end the `avc1` entry is the unit SPS that
     covers all others (profile, size, **ref frames**, level raised); when records differ every unit's SPS/PPS goes in-band on its key
     frames. An entry with fewer ref frames than a later unit → QuickTime stops there (-12137) while Chrome/ffmpeg play on — only
     `avcheck` catches it. `avc3` fails in AVFoundation. High over Main decodes; other uncovered units are encoded here (diagnostics note);
-    an uncovered record is caught at that unit's `drain`, not at finalize. "Save to file…" keeps one encoder (byte-identical records).
+    an uncovered record is caught at that unit's `drain`, not at finalize. The direct (non-journaled) save into a picked file keeps one
+    encoder (byte-identical records).
     Re-encodes carry a BT.709 limited `colr` box only when every source is BT.709 or unspecified (Chrome's canvas→YUV is 709: red Y=63).
 - **Timing comes from packets.** Any GOP length (phones 1–4 s, GoPro 1 s); variable frame rate is normal on phones.
   Snap cuts to the footage's own key packets; card frame rate from the median frame gap.
@@ -342,6 +347,18 @@ npm run lint       # baseline: 12 known problems — add none
   cancelled run `STOP_GRACE_MS` (8 s) to settle, then abandons it so the next export can start (late results ignored; `claimJournal` /
   `ownsJournal` stop it deleting a newer run's journal). A failure before the engine reports (e.g. Save to file can't write) still ends as
   Failed with a diagnostics report; Copy diagnostics shows the latest ended run. Full match progress reads "Rendering the match · N%".
+- **Disk space and the browser's storage** (2026-12): on a full disk Chrome fails OPFS opens with `InvalidStateError` ("state had changed
+  since it was read from disk", every name) or `QuotaExceededError`, and wipes the site's whole OPFS when the disk fills mid-write, while
+  IndexedDB (saved jobs) and localStorage (prepared %) survive. So: `render/diskFull.ts` turns these into `DiskFullError` with a message
+  that names what is full and what the export needs; plain saved parts are evicted before imported (phone) ones and a picked file never
+  evicts; never trust a record pointing into OPFS — `loadResumableJob` discards a job whose units are gone (restart with a note), the
+  cache manifest is pruned against its files, `reconcilePrepared` runs before the relink banner shows a %. A failed final copy
+  (`muxUnits` deletes units as it copies, so peak disk ≈ 1× the export) discards the job and says so. Memory (`BufferTarget`) is used only
+  when OPFS is absent; never fall back to it silently.
+- **Render and save…** (desktop Chrome/Edge: picker exists, pointer not coarse; "Save to file…" on touch): the picker opens inside the
+  click; resumable plans stay journaled and are muxed into the picked file at the end (`muxUnits(…, into)`), so resume and imported parts
+  work; the handle is kept in the saved job and Resume re-asks permission from the click, else "Choose where to save…" — never a
+  download. Original highlights and files too big for browser storage stream straight into the file (not resumable).
 - **Graphics never cost the reel.** If graphics or a crop fail, render without them and list them under "Rendered
   without: <label> — <reason>". Every render produces a diagnostics report (Copy diagnostics) — ask users for it.
 - **Background tabs:** no timers on the render path (Chrome throttles them in hidden tabs) — use `render/yield.ts`
