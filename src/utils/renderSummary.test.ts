@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { clipsSummary, fullMatchSummary, graphicsSummary, qualityShortReason, renderAndSaveLabel, renderButtonLabel, renderSummaryLine, renderTimeText, saveToFileHint } from './renderSummary'
+import { clipsSummary, fullMatchSummary, graphicsSummary, qualityShortReason, renderAndDownloadLabel, renderAndSaveLabel, renderButtonLabel, renderSummaryLine, renderTimeText, saveToFileHint } from './renderSummary'
 import type { QualityOption } from './outputQuality'
 
 const MB = 1024 ** 2
@@ -43,6 +43,13 @@ describe('renderAndSaveLabel', () => {
     it('should keep it short and add the quality unless Original', () => {
         expect(renderAndSaveLabel('original')).toBe('Render and save…')
         expect(renderAndSaveLabel('4k')).toBe('Render and save… · 4K')
+    })
+})
+
+describe('renderAndDownloadLabel', () => {
+    it('should say it downloads, with the quality unless Original', () => {
+        expect(renderAndDownloadLabel('original')).toBe('Render and download')
+        expect(renderAndDownloadLabel('1080p')).toBe('Render and download · 1080p')
     })
 })
 

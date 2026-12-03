@@ -1,6 +1,6 @@
 import type { OutputQuality } from '../utils/outputQuality'
 import { QUALITY_LABEL } from '../utils/outputQuality'
-import { renderAndSaveLabel, renderButtonLabel, saveToFileHint } from '../utils/renderSummary'
+import { renderAndDownloadLabel, renderAndSaveLabel, renderButtonLabel, saveToFileHint } from '../utils/renderSummary'
 import { SaveToFileNote } from './SaveToFileNote'
 
 interface ExportActionsProps {
@@ -15,6 +15,8 @@ interface ExportActionsProps {
     direct: boolean
     disabled: boolean
     busy: boolean
+    /** An unfinished render is offered (Resume render): that is the one lime button, so Render and save… steps back to the quiet style. */
+    resumeOffered?: boolean
     /** Said under the main button: the next export ignores the prepared parts. */
     baseline: boolean
     /** The size and time line for a quality. */
@@ -28,17 +30,17 @@ interface ExportActionsProps {
  * main button and Render (download) the quiet one; on touch screens Render stays first with Save to file… under it; without the picker,
  * Render alone.
  */
-export function ExportActions({ noun, effective, saveQuality, saveFirst, direct, disabled, busy, baseline, summary, onRender, onSave }: ExportActionsProps) {
+export function ExportActions({ noun, effective, saveQuality, saveFirst, direct, disabled, busy, resumeOffered = false, baseline, summary, onRender, onSave }: ExportActionsProps) {
     const baselineNote = baseline && <p className="export-hint m-0">The next export ignores the prepared parts (for the timing comparison).</p>
     if (saveQuality && saveFirst) {
         return (
             <>
-                <button type="button" onClick={onSave} disabled={disabled || busy} className="btn-primary w-full justify-center">{renderAndSaveLabel(saveQuality)}</button>
+                <button type="button" onClick={onSave} disabled={disabled || busy} className={`${resumeOffered ? 'btn-quiet export-alt' : 'btn-primary'} w-full justify-center`}>{renderAndSaveLabel(saveQuality)}</button>
                 {baselineNote}
                 <p className="export-hint render-estimate m-0">{summary(saveQuality)}</p>
                 <p className="export-hint m-0">{saveToFileHint(direct)}</p>
                 {direct && saveQuality !== 'original' && <SaveToFileNote />}
-                <button type="button" onClick={onRender} disabled={disabled} className="btn-quiet export-alt w-full justify-center">{renderButtonLabel(noun, effective)}</button>
+                <button type="button" onClick={onRender} disabled={disabled} className="btn-quiet export-alt w-full justify-center">{renderAndDownloadLabel(effective)}</button>
             </>
         )
     }

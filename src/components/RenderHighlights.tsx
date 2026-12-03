@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppState } from '../state'
 import { estimatePlanTime, highlightsExport, planOutput, sourceFactsFor, type ExportPlan, type ExportState, type PlanOutput } from '../utils/exportPlans'
-import { resumeIntoFile, saveExportToFile, startExport } from './renderRequest'
+import { saveExportToFile, startExport } from './renderRequest'
+import { useFileResume } from './useFileResume'
 import { useRenderJobs } from '../renderJobs'
 import { usePartsSave } from '../prepare/partsSave'
 import { useBaseline } from '../prepare/baseline'
@@ -43,7 +44,6 @@ export function RenderHighlights() {
     const saved = useSavedJob('highlights', busy)
     const [note, setNote] = useState<string | null>(null)
     const [missing, setMissing] = useState<string[]>([])
-    const [repick, setRepick] = useState(false)
 
     const hasProxies = files.some((f) => f.kind === 'proxy')
     const savingParts = usePartsSave((s) => s.phase === 'saving') // the parts file being saved points at the cache's parts
@@ -97,15 +97,16 @@ export function RenderHighlights() {
     const candidates: { quality: RenderQuality; output?: PlanOutput }[] = [{ quality: 'full' }, { quality: 'full', output: planOutput('4k') }, { quality: 'full', output: planOutput('1080p') }, { quality: 'preview' }]
     const matching = job ? candidates.find((c) => highlightsExport(useAppState.getState(), c.quality, c.output).signature === job.signature) : undefined
     // A render that was saving into a picked file carries on into it (asking again for permission from this click), else asks where to save.
+    const fileResume = useFileResume('highlights', job, false)
     const resume = (): void => {
         const plan = planFor(matching!.quality, matching!.output)
         if (!plan) return
-        if (!job?.targetFile) { startExport('highlights', matching!.quality, plan, false); return }
-        void resumeIntoFile('highlights', plan, job.targetFile, false).then((ok) => setRepick(!ok))
+        if (job?.targetFile) fileResume.resume(plan)
+        else startExport('highlights', matching!.quality, plan, false)
     }
     const repickFile = (): void => {
         const plan = planFor(matching!.quality, matching!.output)
-        if (plan) { setRepick(false); void saveExportToFile('highlights', plan, false) }
+        if (plan) fileResume.choose(plan)
     }
     const summary = (q: OutputQuality): string => {
         const o = options.find((x) => x.id === q) ?? chosen
@@ -118,10 +119,10 @@ export function RenderHighlights() {
                 {privateHint && <span className="toggle-row__hint">Private windows have very little storage; use a normal window for a long reel.</span>}
             </OutputQualityField>
             <ExportActions noun="highlights" effective={effective} saveQuality={canSave ? saveQuality : null} saveFirst={first} direct={direct}
-                disabled={disabled} busy={busy} baseline={baseline} summary={summary} onRender={() => run('full', planOutput(effective))} onSave={saveToFile} />
+                disabled={disabled} busy={busy} resumeOffered={!!job && !!matching} baseline={baseline} summary={summary} onRender={() => run('full', planOutput(effective))} onSave={saveToFile} />
             {job && (
-                <ResumeOffer job={job} matches={!!matching} filesLoaded={files.length > 0} busy={busy} repick={repick}
-                    onResume={resume} onRepick={repickFile} onDiscard={() => { setRepick(false); void saved.discard() }} />
+                <ResumeOffer job={job} matches={!!matching} filesLoaded={files.length > 0} busy={busy || fileResume.asking} repick={fileResume.repick}
+                    onResume={resume} onRepick={repickFile} onDiscard={() => void saved.discard()} />
             )}
             {hasProxies && (
                 <button onClick={() => run('preview')} disabled={disabled} className="btn-quiet w-full justify-center">

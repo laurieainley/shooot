@@ -44,15 +44,18 @@ export function isStorageFull(e: unknown): boolean {
  */
 export const isDiskFullFromOpfs = (e: unknown): boolean => isStorageFull(e) || isDomNamed(e, 'InvalidStateError')
 
-/** The error as a DiskFullError when an OPFS call failed because the disk is full (the plain message is replaced by the job manager, which knows the size); anything else unchanged. */
-export function asDiskFull(e: unknown): unknown {
+/**
+ * The error as a DiskFullError when a file system call failed because the disk is full (the plain message is replaced by the job manager, which knows
+ * the size); anything else unchanged. `picked`: the write was into a file the user picked, so the place they chose is the one that is full.
+ */
+export function asDiskFull(e: unknown, picked = false): unknown {
     if (e instanceof DiskFullError || !isDiskFullFromOpfs(e)) return e
-    return new DiskFullError('The disk is full.', errName(e), fullKindOf(e))
+    return new DiskFullError('The disk is full.', errName(e), fullKindOf(e), picked)
 }
 
-/** Runs an OPFS write and turns a disk-full failure into a DiskFullError. */
-export async function guardDisk<T>(fn: () => Promise<T> | T): Promise<T> {
-    try { return await fn() } catch (e) { throw asDiskFull(e) }
+/** Runs a file write and turns a disk-full failure into a DiskFullError (`picked`: see asDiskFull). */
+export async function guardDisk<T>(fn: () => Promise<T> | T, picked = false): Promise<T> {
+    try { return await fn() } catch (e) { throw asDiskFull(e, picked) }
 }
 
 let seen: FullKind | null = null

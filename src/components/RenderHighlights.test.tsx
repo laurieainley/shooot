@@ -251,12 +251,12 @@ describe('RenderHighlights save to file', () => {
         expect(screen.queryByRole('button', { name: /save to file|render and save/i })).toBeNull()
         expect(screen.getByRole('button', { name: 'Render highlights' })).toHaveClass('btn-primary')
     })
-    it('on a computer with the picker, should make Render and save… the main button, with the download as the quiet one', () => {
+    it('on a computer with the picker, should make Render and save… the main button, with Render and download as the quiet one', () => {
         setMedia({ desktop: true })
         withPicker()
         render(<RenderHighlights />)
         expect(screen.getByRole('button', { name: 'Render and save…' })).toHaveClass('btn-primary')
-        expect(screen.getByRole('button', { name: 'Render highlights' })).toHaveClass('btn-quiet')
+        expect(screen.getByRole('button', { name: 'Render and download' })).toHaveClass('btn-quiet')
         expect(screen.queryByRole('button', { name: /save to file/i })).toBeNull()
     })
     it('should pick the file first, then render a re-encode resumably into it (no download afterwards)', async () => {
@@ -294,7 +294,7 @@ describe('RenderHighlights save to file', () => {
         useAppState.setState({ files: [fullFile] })
         renderReel.mockResolvedValue(new File(['x'], 'highlights.mp4'))
         render(<RenderHighlights />)
-        await userEvent.click(screen.getByRole('button', { name: 'Render highlights' }))
+        await userEvent.click(screen.getByRole('button', { name: 'Render and download' }))
         await waitFor(() => expect(renderReel).toHaveBeenCalled())
         expect(picker).not.toHaveBeenCalled()
         expect(renderReel.mock.calls[0][2].experiments).toBeUndefined()

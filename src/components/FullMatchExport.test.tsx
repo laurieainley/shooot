@@ -248,7 +248,7 @@ describe('FullMatchExport saving to a picked file', () => {
         withPicker(handle)
         renderReel.mockResolvedValue(new File(['x'], 'mine.mp4'))
         render(<FullMatchExport />)
-        expect(screen.getByRole('button', { name: 'Render full match' })).toHaveClass('btn-quiet')
+        expect(screen.getByRole('button', { name: 'Render and download' })).toHaveClass('btn-quiet')
         await userEvent.click(screen.getByRole('button', { name: 'Render and save…' }))
         await waitFor(() => expect(renderReel).toHaveBeenCalled())
         const opts = renderReel.mock.calls[0][2]
@@ -262,7 +262,7 @@ describe('FullMatchExport saving to a picked file', () => {
         withPicker()
         renderReel.mockResolvedValue(new File(['x'], 'mine.mp4'))
         render(<FullMatchExport />)
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Render full match · 4K' })).toBeInTheDocument())
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Render and download · 4K' })).toBeInTheDocument())
         expect(screen.getByRole('radio', { name: /^Original/ })).toBeChecked() // the save button keeps the choice
         expect(screen.getByText(/Original is too big for this browser’s storage: only Render and save… can write it/)).toBeInTheDocument()
         expect(screen.getByText(/Can’t resume if interrupted/)).toBeInTheDocument()
@@ -274,7 +274,7 @@ describe('FullMatchExport saving to a picked file', () => {
     describe('resuming after a reload', () => {
         const pickedJob = (handle: unknown) => {
             const plan = fullMatchExport(useAppState.getState(), 'full')
-            saved.job = { kind: 'fullMatch', signature: plan.signature, outputName: 'full-match.mp4', unitsDone: 2, unitCount: 4, done: 50, total: 100, targetFile: handle }
+            saved.job = { kind: 'fullMatch', signature: plan.signature, outputName: 'full-match.mp4', unitsDone: 2, unitCount: 4, done: 50, total: 100, updatedAt: 1, targetFile: handle }
         }
         const fileHandle = (perm: 'granted' | 'denied') => ({
             name: 'mine.mp4',
@@ -294,6 +294,39 @@ describe('FullMatchExport saving to a picked file', () => {
             await waitFor(() => expect(renderReel).toHaveBeenCalled())
             expect(h.requestPermission).toHaveBeenCalledWith({ mode: 'readwrite' })
             expect(renderReel.mock.calls[0][2].experiments.targetFile).toBe(h)
+        })
+
+        it('should make Resume the only lime button while an unfinished render is offered', async () => {
+            pickedJob(fileHandle('granted'))
+            withPicker()
+            render(<FullMatchExport />)
+            expect(await screen.findByRole('button', { name: 'Resume render' })).toHaveClass('btn-primary')
+            expect(screen.getByRole('button', { name: 'Render and save…' })).toHaveClass('btn-quiet')
+        })
+
+        it('should not let Resume be pressed again while it asks for permission', async () => {
+            const h = { ...fileHandle('granted'), requestPermission: vi.fn(() => new Promise(() => undefined)) }
+            pickedJob(h)
+            withPicker()
+            render(<FullMatchExport />)
+            await userEvent.click(await screen.findByRole('button', { name: 'Resume render' }))
+            expect(screen.getByRole('button', { name: 'Resume render' })).toBeDisabled()
+            expect(h.requestPermission).toHaveBeenCalledTimes(1)
+        })
+
+        it('should forget "Choose where to save…" once the saved render changes (another render ran)', async () => {
+            pickedJob(fileHandle('denied'))
+            withPicker()
+            render(<FullMatchExport />)
+            await userEvent.click(await screen.findByRole('button', { name: 'Resume render' }))
+            expect(await screen.findByRole('button', { name: 'Choose where to save…' })).toBeInTheDocument()
+            // A render starts and stops: the panel re-reads the saved job, now a newer one.
+            saved.job = { ...(saved.job as object), updatedAt: 2, targetFile: fileHandle('granted') }
+            renderReel.mockResolvedValue(new File(['x'], 'full-match.mp4'))
+            await userEvent.click(screen.getByRole('button', { name: 'Render and download' }))
+            await waitFor(() => expect(renderReel).toHaveBeenCalled())
+            expect(await screen.findByRole('button', { name: 'Resume render' })).toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: 'Choose where to save…' })).toBeNull()
         })
 
         it('should ask to pick again, never download, when it may not write there any more', async () => {

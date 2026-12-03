@@ -63,6 +63,11 @@ export function renderAndSaveLabel(quality: OutputQuality): string {
     return `Render and save…${quality === 'original' ? '' : ` · ${QUALITY_LABEL[quality]}`}`
 }
 
+/** Beside Render and save…, the button that renders in browser storage and downloads: "Render and download", "Render and download · 1080p". */
+export function renderAndDownloadLabel(quality: OutputQuality): string {
+    return `Render and download${quality === 'original' ? '' : ` · ${QUALITY_LABEL[quality]}`}`
+}
+
 /** The line under the save button. `direct`: too big for the browser's storage, so written as it goes and not resumable. */
 export function saveToFileHint(direct: boolean): string {
     return direct
