@@ -22,7 +22,7 @@ import { ReuseLedger, pickCachedUnit, portableToKeep } from './cachedUnit'
 import { admitsUnit, outputColorSpace, planEncoderJoin, sameVideo, type UnitVideo } from './encoderJoin'
 import { toU8 } from './nal'
 import { coverRect } from './outputSize'
-import { type JobKind, type LogKind, canJournal, claimJournal, ownsJournal, discardJob, loadJob, openUnit, readUnit, removeUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
+import { type JobKind, type LogKind, canJournal, claimJournal, settleFailedJournal, discardJob, loadResumableJob, openUnit, readUnit, removeUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
 import { GlScaler, isDownscale, probeDirectScale } from './downscale'
 import { GpuPath } from './gpuScaler'
 import { encodeReplayAudio } from './replayAudio'
@@ -394,7 +394,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
         let claim = 0
         if (journaled) {
             claim = claimJournal(jobKind)
-            const prev = await loadJob(jobKind)
+            const prev = await loadResumableJob(jobKind, (t) => diag.note(t))
             // The saved progress of an attempt that failed to join other devices' parts holds those parts: start afresh (once).
             const fresh = takeImportedRestart(opts.resumable!.signature)
             const same = !fresh && prev && prev.signature === opts.resumable!.signature && prev.graphics === !!g && prev.unitCount === units.length
@@ -1132,7 +1132,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
                 await direct.discard()
             }
             // A cancelled render is forgotten; anything else (a frozen tab, a failure) can be resumed.
-            if (journal && isAbort(e) && ownsJournal(jobKind, claim)) await discardJob(jobKind)
+            if (journal) await settleFailedJournal(jobKind, claim, isAbort(e), (t) => diag.note(t)).catch(() => undefined)
             if (store && isAbort(e)) await store.trim() // the parts a cancelled export saved are not any kind's "last export"
             if (!isAbort(e)) diag.note(`Re-encode failed: ${errorInfo(e).message}`)
             throw e

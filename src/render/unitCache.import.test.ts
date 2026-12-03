@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { forgetAllPrepared } from '../prepare/prepared'
+import { capPrepared, forgetAllPrepared } from '../prepare/prepared'
 import { takeDiskFull } from './diskFull'
 
-vi.mock('../prepare/prepared', async (orig) => ({ ...(await orig<typeof import('../prepare/prepared')>()), forgetAllPrepared: vi.fn() }))
-import { clearUnitCache, evictSavedParts, importUnit, importedParts, opfsUnitStore, IMPORTED_KEEP_MS } from './unitCache'
+vi.mock('../prepare/prepared', async (orig) => ({ ...(await orig<typeof import('../prepare/prepared')>()), forgetAllPrepared: vi.fn(), capPrepared: vi.fn() }))
+import { clearUnitCache, evictSavedParts, importUnit, importedParts, opfsUnitStore, reconcilePrepared, IMPORTED_KEEP_MS } from './unitCache'
 import type { LogRecord } from './packetLog'
 
 // A small in-memory OPFS: files hold real bytes, so units round-trip through the store's own reader and writer.
@@ -211,5 +211,62 @@ describe('a full disk while storing a part', () => {
         expect(await opfsUnitStore().save('k'.repeat(64), one(), { applied: [], video: { codec: 'avc1', description: '' }, portable: 'a'.repeat(32) })).toBe(false)
         expect(takeDiskFull()).toBe('disk')
         expect(takeDiskFull()).toBeNull()
+    })
+})
+
+describe('a manifest pointing at parts that are gone (the browser cleared storage under it)', () => {
+    const drop = (root: DirNode, key: string): void => { const c = root.kids.get('unit-cache') as DirNode; c.kids.delete(`${key}.bin`); c.kids.delete(`${key}.json`) }
+    it('should drop the entries of missing parts from the manifest', async () => {
+        const root = install()
+        const store = opfsUnitStore()
+        expect(await importUnit(P1, records(3), meta)).toBe(true)
+        expect(await importUnit(P2, records(2), meta)).toBe(true)
+        await store.save(P3, records(2), { applied: [], video: meta.video })
+        await store.finish('highlights', { units: [P3, P1], sections: [{ k: 's1', u: [P3] }, { k: 's2', u: [P1] }] })
+        drop(root, P2); drop(root, P3)
+        await store.trim()
+        const m = await manifestOf(root) as { imported: { units: string[]; bytes: number[] }; kinds: { highlights: { units: string[]; sections: { k: string }[] } } }
+        expect(m.imported.units).toEqual([P1])
+        expect(m.imported.bytes).toHaveLength(1)
+        expect(m.kinds.highlights.units).toEqual([P1])
+        expect(m.kinds.highlights.sections.map((x) => x.k)).toEqual(['s2'])
+    })
+    it('should count only the loaded parts still there', async () => {
+        const root = install()
+        expect(await importUnit(P1, records(3), meta)).toBe(true)
+        expect(await importUnit(P2, records(2), meta)).toBe(true)
+        drop(root, P2)
+        expect(await importedParts()).toEqual({ device: 'iPhone', units: 1 })
+        drop(root, P1)
+        expect(await importedParts()).toBeNull()
+    })
+})
+
+describe('the prepared share after the browser cleared storage', () => {
+    it('should forget every prepared share when the saved parts folder is gone', async () => {
+        install()
+        vi.mocked(forgetAllPrepared).mockClear()
+        await reconcilePrepared()
+        expect(forgetAllPrepared).toHaveBeenCalledTimes(1)
+    })
+    it('should cap each kind at the share of its plan still there', async () => {
+        const root = install()
+        const store = opfsUnitStore()
+        await store.save(P1, records(2), { applied: [], video: meta.video })
+        await store.prepare('fullMatch', { keys: [P1, P2, P3, 'e'.repeat(32)], budget: 100 })
+        await store.prepare('highlights', { keys: [P2], budget: 100 })
+        void root
+        vi.mocked(forgetAllPrepared).mockClear(); vi.mocked(capPrepared).mockClear()
+        await reconcilePrepared()
+        expect(forgetAllPrepared).not.toHaveBeenCalled()
+        expect(capPrepared).toHaveBeenCalledWith('fullMatch', 25)
+        expect(capPrepared).toHaveBeenCalledWith('highlights', 0)
+    })
+    it('should leave the shares alone when the browser cannot say', async () => {
+        vi.stubGlobal('navigator', { storage: { getDirectory: async () => { throw new DOMException('state had changed', 'InvalidStateError') } } })
+        vi.mocked(forgetAllPrepared).mockClear(); vi.mocked(capPrepared).mockClear()
+        await reconcilePrepared()
+        expect(forgetAllPrepared).not.toHaveBeenCalled()
+        expect(capPrepared).not.toHaveBeenCalled()
     })
 })

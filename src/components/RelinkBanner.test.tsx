@@ -98,6 +98,25 @@ describe('RelinkBanner', () => {
         openMatchStore.setState({ id: null, files: [] })
     })
 
+    it('should not claim prepared parts the browser has cleared from its storage', async () => {
+        store.supported = false
+        openMatchStore.setState({ id: 'm-1', files: [] })
+        rememberPrepared('m-1', 'fullMatch', 's', '4k', 62)
+        const root = { getDirectoryHandle: async () => { throw new DOMException('gone', 'NotFoundError') } }
+        const storage = Object.getOwnPropertyDescriptor(navigator, 'storage')
+        Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => root } })
+        try {
+            render(<RelinkBanner />)
+            expect(await screen.findByText(/3 events need their videos/i)).toBeInTheDocument()
+            await waitFor(() => expect(localStorage.getItem('shooot-prepared:m-1')).toBeNull())
+            expect(screen.queryByText(/already prepared/)).not.toBeInTheDocument()
+        } finally {
+            if (storage) Object.defineProperty(navigator, 'storage', storage); else delete (navigator as { storage?: unknown }).storage
+            localStorage.clear()
+            openMatchStore.setState({ id: null, files: [] })
+        }
+    })
+
     it('should not mention prepared parts when there are none', async () => {
         store.supported = false
         openMatchStore.setState({ id: 'm-1', files: [] })

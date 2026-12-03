@@ -34,6 +34,22 @@ export function forgetPrepared(id: string | null, kind?: string): void {
     const r = read(id)
     if (r[kind]) { delete r[kind]; write(id, r) }
 }
+/** No project may claim more than `max` percent of this kind (the share of its plan still in storage); 0 forgets the kind everywhere. */
+export function capPrepared(kind: string, max: number): void {
+    try {
+        const keys: string[] = []
+        for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k?.startsWith(PREFIX)) keys.push(k) }
+        for (const k of keys) {
+            const id = k.slice(PREFIX.length)
+            const r = read(id)
+            const e = r[kind]
+            if (!e || e.percent <= max) continue
+            if (max <= 0) delete r[kind]
+            else r[kind] = { ...e, percent: Math.floor(max) }
+            write(id, r)
+        }
+    } catch { /* nothing kept */ }
+}
 export function forgetAllPrepared(): void {
     try {
         const keys: string[] = []

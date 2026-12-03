@@ -21,7 +21,7 @@ import { DEFAULT_COEF, WorkMeter, cutShare, detectDeviceClass, factsOfSource, pl
 import { tightenOverlays } from './tightOverlays'
 import { encodeReplayAudio } from './replayAudio'
 import { makeSilentAudio, type SilentAudio } from './silentAudio'
-import { type JobKind, canJournal, claimJournal, ownsJournal, discardJob, loadJob, openUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
+import { type JobKind, canJournal, claimJournal, settleFailedJournal, discardJob, loadResumableJob, openUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
 import type { Cut, CutTiming, GraphicsReport, RenderCard, RenderFn, RenderGraphics, RenderOptions, RenderOverlay, RenderSource } from './types'
 
 const OUTPUT_NAME = 'highlights.mp4'
@@ -246,7 +246,7 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
         let claim = 0
         if (opts.resumable && await canJournal(jobKind)) {
             claim = claimJournal(jobKind)
-            const prev = await loadJob(jobKind)
+            const prev = await loadResumableJob(jobKind, (t) => diag.note(t))
             const same = prev && prev.signature === opts.resumable.signature && prev.graphics === !!run && prev.unitCount === cuts.length + 2
             if (same && prev.unitsDone > 0) {
                 // The units are saved in browser storage; the file they end up in is whichever this run was given (a picked file, or none).
@@ -587,7 +587,7 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
                 await direct.discard()
             }
             // A cancelled render is forgotten; anything else (a frozen tab, a failure) can be resumed.
-            if (journal && isAbort(e) && ownsJournal(jobKind, claim)) await discardJob(jobKind)
+            if (journal) await settleFailedJournal(jobKind, claim, isAbort(e), (t) => diag.note(t)).catch(() => undefined)
             throw e
         }
     } finally {

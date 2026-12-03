@@ -7,7 +7,7 @@
 // a SHA-256 of EVERYTHING that decides the unit's packets: see `buildReuseKeys` (what the caller knows: footage, cut, graphics) and
 // `unitFacts` in transcodeEngine.ts (what only the engine knows: size, rate, bitrate, encoder, key frames, audio).
 // A wrong reuse is far worse than a miss, so anything unsure belongs in the key. A read problem anywhere is a miss.
-import { forgetAllPrepared } from '../prepare/prepared'
+import { capPrepared, forgetAllPrepared } from '../prepare/prepared'
 import { noteDiskFull } from './diskFull'
 import { LogParser, encodeRecord, type LogRecord } from './packetLog'
 import { isSting, type GraphicsSpec, type OverlaySpec } from '../graphics/types'
@@ -304,6 +304,61 @@ async function removeKeys(dir: DirHandle, keys: Iterable<string>): Promise<void>
     }
 }
 
+/** Keys of the complete units in the folder (both the `.json` and the `.bin`). */
+async function completeKeys(dir: DirHandle): Promise<Set<string>> {
+    const names = new Set<string>()
+    if (dir.entries) for await (const [name, h] of dir.entries()) if (h.kind === 'file') names.add(name)
+    return new Set([...names].filter((n) => n.endsWith('.json') && n !== 'manifest.json' && names.has(`${n.slice(0, -5)}.bin`)).map((n) => n.slice(0, -5)))
+}
+
+/**
+ * Forgets what the manifest says about parts no longer in the store (the browser cleared its storage, or a part was evicted): the last exports'
+ * units and the sections that use them, and loaded parts. Not the preparer's plans: those name parts not made yet. True when anything changed.
+ */
+function pruneMissing(m: Manifest, present: Set<string>): boolean {
+    let changed = false
+    for (const k of Object.values(m.kinds)) {
+        if (!k) continue
+        const units = k.units.filter((u) => present.has(u))
+        const sections = k.sections.filter((x) => x.u.every((u) => present.has(u)))
+        if (units.length !== k.units.length || sections.length !== k.sections.length) { k.units = units; k.sections = sections; changed = true }
+    }
+    const imp = m.imported
+    if (imp) {
+        const kept = imp.units.map((u, i) => [u, imp.bytes[i] ?? 0] as const).filter(([u]) => present.has(u))
+        if (kept.length !== imp.units.length) {
+            changed = true
+            if (kept.length > 0) m.imported = { ...imp, units: kept.map(([u]) => u), bytes: kept.map(([, b]) => b) }
+            else delete m.imported
+        }
+    }
+    return changed
+}
+
+/**
+ * The prepared share the relink banner shows (localStorage) must not claim parts that are gone: when the browser cleared the site's storage the
+ * share is forgotten; otherwise each kind is capped at the part of the preparer's plan still stored. Leaves it alone when the browser cannot say.
+ */
+export async function reconcilePrepared(): Promise<void> {
+    let dir: DirHandle
+    try {
+        if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return
+        dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(CACHE_DIR) as DirHandle
+    } catch (e) {
+        if (e instanceof DOMException && e.name === 'NotFoundError') forgetAllPrepared()
+        return
+    }
+    try {
+        const present = await completeKeys(dir)
+        if (present.size === 0) { forgetAllPrepared(); return }
+        const m = await readManifest(dir)
+        for (const [kind, p] of Object.entries(m.prepared ?? {})) {
+            if (!p || p.units.length === 0) continue
+            capPrepared(kind, Math.floor((100 * p.units.filter((u) => present.has(u)).length) / p.units.length))
+        }
+    } catch { /* cannot say */ }
+}
+
 /** Orphans: a `.bin` without its `.json` (an interrupted save). */
 async function removeOrphans(dir: DirHandle): Promise<void> {
     if (!dir.entries) return
@@ -485,6 +540,7 @@ export function opfsUnitStore(): UnitStore {
                 const manifest = await readManifest(dir)
                 await removeKeys(dir, planEviction(await listEntries(dir, manifest), keepSetOf(manifest), capFor(await quotaNow(), budgetsOf(manifest)), importedOf(manifest)))
                 await removeOrphans(dir)
+                if (pruneMissing(manifest, await completeKeys(dir))) await writeManifest(dir, manifest)
             } catch { /* nothing to trim */ }
         }),
         async free() {
@@ -515,9 +571,8 @@ export function opfsUnitStore(): UnitStore {
                 const drop = planEviction(await listEntries(dir, manifest), keepSetOf(manifest), capFor(await quotaNow(), budgetsOf(manifest)), importedOf(manifest))
                 await removeKeys(dir, drop)
                 await removeOrphans(dir)
-                // A section whose units were evicted can no longer be reused.
-                const gone = new Set(drop)
-                for (const k of Object.values(manifest.kinds)) if (k) { k.units = k.units.filter((u) => !gone.has(u)); k.sections = k.sections.filter((s) => s.u.every((u) => !gone.has(u))) }
+                // A section whose units were evicted (or cleared by the browser) can no longer be reused.
+                pruneMissing(manifest, await completeKeys(dir))
                 await writeManifest(dir, manifest)
             } catch { /* the cache is an extra: never fail an export over it */ }
         }),
@@ -583,7 +638,10 @@ export async function importedParts(): Promise<{ device: string; units: number }
         const dir = await cacheDir(false)
         if (!dir) return null
         const i = liveImport(await readManifest(dir))
-        return i && i.units.length > 0 ? { device: i.device || 'another device', units: i.units.length } : null
+        if (!i || i.units.length === 0) return null
+        const present = await completeKeys(dir)
+        const units = i.units.filter((u) => present.has(u)).length
+        return units > 0 ? { device: i.device || 'another device', units } : null
     } catch { return null }
 }
 
