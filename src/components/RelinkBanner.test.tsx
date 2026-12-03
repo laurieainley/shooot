@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useAppState } from '../state'
 import type { MatchEvent, VideoSourceFile } from '../types'
@@ -96,6 +96,53 @@ describe('RelinkBanner', () => {
         expect(await screen.findByText('62% is already prepared — pick the files again to carry on.')).toBeInTheDocument()
         localStorage.clear()
         openMatchStore.setState({ id: null, files: [] })
+    })
+
+    it('should not claim prepared parts the browser has cleared from its storage', async () => {
+        store.supported = false
+        openMatchStore.setState({ id: 'm-1', files: [] })
+        rememberPrepared('m-1', 'fullMatch', 's', '4k', 62)
+        const root = { getDirectoryHandle: async () => { throw new DOMException('gone', 'NotFoundError') } }
+        const storage = Object.getOwnPropertyDescriptor(navigator, 'storage')
+        Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => root } })
+        try {
+            render(<RelinkBanner />)
+            expect(await screen.findByText(/3 events need their videos/i)).toBeInTheDocument()
+            await waitFor(() => expect(localStorage.getItem('shooot-prepared:m-1')).toBeNull())
+            expect(screen.queryByText(/already prepared/)).not.toBeInTheDocument()
+        } finally {
+            if (storage) Object.defineProperty(navigator, 'storage', storage); else delete (navigator as { storage?: unknown }).storage
+            localStorage.clear()
+            openMatchStore.setState({ id: null, files: [] })
+        }
+    })
+
+    it('should check again for another match before showing its share, and show it once checked', async () => {
+        store.supported = false
+        openMatchStore.setState({ id: 'm-1', files: [] })
+        rememberPrepared('m-1', 'fullMatch', 's', '4k', 62)
+        rememberPrepared('m-2', 'fullMatch', 't', '4k', 40)
+        // The browser cannot say (a full disk): the shares stand, but only once the check has answered.
+        const answers: (() => void)[] = []
+        const root = { getDirectoryHandle: async () => { throw new DOMException('state had changed', 'InvalidStateError') } }
+        const storage = Object.getOwnPropertyDescriptor(navigator, 'storage')
+        Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: () => new Promise((r) => { answers.push(() => r(root)) }) } })
+        try {
+            render(<RelinkBanner />)
+            await waitFor(() => expect(answers).toHaveLength(1))
+            expect(screen.queryByText(/already prepared/)).not.toBeInTheDocument()
+            act(() => answers[0]())
+            expect(await screen.findByText(/62% is already prepared/)).toBeInTheDocument()
+            act(() => openMatchStore.setState({ id: 'm-2', files: [] }))
+            await waitFor(() => expect(answers).toHaveLength(2))
+            expect(screen.queryByText(/already prepared/)).not.toBeInTheDocument()
+            act(() => answers[1]())
+            expect(await screen.findByText(/40% is already prepared/)).toBeInTheDocument()
+        } finally {
+            if (storage) Object.defineProperty(navigator, 'storage', storage); else delete (navigator as { storage?: unknown }).storage
+            localStorage.clear()
+            openMatchStore.setState({ id: null, files: [] })
+        }
     })
 
     it('should not mention prepared parts when there are none', async () => {

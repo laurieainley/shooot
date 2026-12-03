@@ -8,6 +8,7 @@ import { OpeningStatus } from './OpeningStatus'
 import { useOpenMatch } from './openMatch'
 import { usePrepare } from '../prepare/wire'
 import { preparedPercent } from '../prepare/prepared'
+import { reconcilePrepared } from '../render/unitCache'
 
 function pickLine(names: string[]): string {
     const shown = names.slice(0, 3).join(', ')
@@ -31,6 +32,17 @@ export function RelinkBanner() {
     const waiting = files.length === 0 ? events : events.filter((e) => e.unlinked)
     const missingKeys = [...new Set(waiting.map((e) => e.sourceFileKey).filter((k): k is string => !!k))]
     const show = waiting.length > 0 || (files.length === 0 && openFiles.length > 0)
+    // The browser may have cleared the site's storage (a full disk) while the remembered share stayed: checked before it is shown.
+    // Which match's check has answered (another match, or the banner shown again, is checked again before its share shows).
+    const [checked, setChecked] = useState<{ id: string | null } | null>(null)
+    useEffect(() => {
+        if (!show) return
+        let live = true
+        setChecked(null)
+        const id = matchId
+        void reconcilePrepared().finally(() => { if (live) setChecked({ id }) })
+        return () => { live = false }
+    }, [show, matchId])
     useEffect(() => {
         if (!show) return
         let live = true
@@ -61,7 +73,7 @@ export function RelinkBanner() {
     }
 
     const n = waiting.length
-    const prepared = preparedPercent(matchId)
+    const prepared = checked && checked.id === matchId ? preparedPercent(matchId) : 0
     return (
         <div className="relink-banner" role="region" aria-label="Relink files">
             <p className="m-0">

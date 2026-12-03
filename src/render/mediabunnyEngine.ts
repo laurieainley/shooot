@@ -21,7 +21,9 @@ import { DEFAULT_COEF, WorkMeter, cutShare, detectDeviceClass, factsOfSource, pl
 import { tightenOverlays } from './tightOverlays'
 import { encodeReplayAudio } from './replayAudio'
 import { makeSilentAudio, type SilentAudio } from './silentAudio'
-import { type JobKind, canJournal, claimJournal, ownsJournal, discardJob, loadJob, openUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
+import { markProgressLost } from './lostProgress'
+import { progressLost } from './lostProgress'
+import { type JobKind, canJournal, claimJournal, settleFailedJournal, discardJob, loadResumableJob, openUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
 import type { Cut, CutTiming, GraphicsReport, RenderCard, RenderFn, RenderGraphics, RenderOptions, RenderOverlay, RenderSource } from './types'
 
 const OUTPUT_NAME = 'highlights.mp4'
@@ -85,7 +87,7 @@ export async function prepareReel(cuts: Cut[], sources: RenderSource[], opts: Re
 }
 
 /** Only a failure that can come from graphics is worth rendering again without them; the output (storage, memory, a picked file) failing would fail the same way. */
-export const isGraphicsFailure = (e: unknown): boolean => !isStorageFull(e) && !(e instanceof OutputTargetError)
+export const isGraphicsFailure = (e: unknown): boolean => !isStorageFull(e) && !(e instanceof OutputTargetError) && !progressLost(e)
 
 async function renderGraphicsFirst(cuts: Cut[], sources: RenderSource[], opts: RenderOptions, diag: RenderDiagnostics): Promise<File | Blob> {
     // Replay crops are drawn by the graphics session too: they make the render a graphics render even without any graphics.
@@ -246,7 +248,7 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
         let claim = 0
         if (opts.resumable && await canJournal(jobKind)) {
             claim = claimJournal(jobKind)
-            const prev = await loadJob(jobKind)
+            const prev = await loadResumableJob(jobKind, (t) => diag.note(t))
             const same = prev && prev.signature === opts.resumable.signature && prev.graphics === !!run && prev.unitCount === cuts.length + 2
             if (same && prev.unitsDone > 0) {
                 // The units are saved in browser storage; the file they end up in is whichever this run was given (a picked file, or none).
@@ -587,8 +589,9 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
                 await direct.discard()
             }
             // A cancelled render is forgotten; anything else (a frozen tab, a failure) can be resumed.
-            if (journal && isAbort(e) && ownsJournal(jobKind, claim)) await discardJob(jobKind)
-            throw e
+            // Saved progress that had to be thrown away is said in the message too (no Resume will be offered).
+            const lost = !!journal && await settleFailedJournal(jobKind, claim, isAbort(e), (t) => diag.note(t)).catch(() => false)
+            throw lost ? markProgressLost(e) : e
         }
     } finally {
         for (const s of opened) s?.input.dispose()

@@ -326,6 +326,7 @@ export class Preparer {
                 },
                 reserveBytes: this.deps.savesToFile() ? FILE_RESERVE_BYTES : marginFor(w.plan.bytes, false),
                 budgetBytes: Math.round(w.plan.bytes * 1.1),
+                owner: { project: this.projectId, signature: w.plan.signature },
                 onState: (st) => {
                     first ??= st
                     last = st

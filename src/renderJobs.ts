@@ -9,6 +9,7 @@ import type { Cut, RenderFn, RenderGraphics, RenderSource, RenderTimeline } from
 import { saveTimeline } from './renderTimelines'
 import { isStorageFull, storageFullMessage } from './render/storage'
 import { browserErrorOf, fullKindOf, DiskFullError } from './render/diskFull'
+import { progressLost, PROGRESS_LOST } from './render/lostProgress'
 import { hasSavePicker, saveActionName } from './utils/savePicker'
 import type { JobKind } from './render/renderJob'
 import type { RenderQuality } from './utils/renderSources'
@@ -246,7 +247,9 @@ export function createRenderJobs(deps: RenderJobDeps): StoreApi<RenderJobsState>
                     } else {
                         finish('failed', e instanceof Error ? e.message : String(e))
                         const full = isStorageFull(e)
-                        const error = full ? fullMessage(e, req, kind) : e instanceof Error ? e.message : String(e)
+                        const reason = full ? fullMessage(e, req, kind) : e instanceof Error ? e.message : String(e)
+                        // The saved progress had to be thrown away (see settleFailedJournal): no Resume offer will appear, so say why.
+                        const error = progressLost(e) ? `${reason} ${PROGRESS_LOST}` : reason
                         const fullNote = full ? `Disk full (browser error: ${browserErrorOf(e)})` : null
                         patch(id, { phase: 'failed', error, status: 'Render failed', finishedAt: deps.now() })
                         // The engine's report (if it got that far) says the disk was full too; Copy diagnostics shows it.

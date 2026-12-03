@@ -4,7 +4,7 @@
 // the same render (same signature) carries on after the last finished unit; the logs are muxed into the MP4 at the end.
 import { del, get, set } from 'idb-keyval'
 import { LogParser, encodeRecord, type LogRecord } from './packetLog'
-import { guardDisk } from './diskFull'
+import { OutputTargetError, asDiskFull, guardDisk } from './diskFull'
 import type { CutTiming, GraphicsReport } from './types'
 
 /** Before jobs were kept per kind there was one job under this key and folder. */
@@ -129,6 +129,60 @@ export async function discardJob(kind?: LogKind): Promise<void> {
     }
 }
 
+const isNotFound = (e: unknown): boolean => e instanceof DOMException && e.name === 'NotFoundError'
+
+/**
+ * The finished units of a saved job whose logs are gone ([] when all are there). Chrome deletes a site's whole storage when the disk fills up
+ * in the middle of a write, while the job record in IndexedDB may survive; a final copy that failed part way has deleted the units it copied.
+ * null when the browser cannot say (a full disk fails every open): then nothing is concluded.
+ */
+export async function missingUnits(state: JobState): Promise<number[] | null> {
+    const all = Array.from({ length: Math.max(0, state.unitsDone) }, (_, i) => i)
+    let d: FileSystemDirectoryHandle
+    try {
+        d = await (await navigator.storage.getDirectory()).getDirectoryHandle(dirOf(state.kind))
+    } catch (e) { return isNotFound(e) ? all : null }
+    const gone: number[] = []
+    for (const i of all) {
+        try { await d.getFileHandle(unitName(i)) } catch (e) { if (isNotFound(e)) gone.push(i); else return null }
+    }
+    return gone
+}
+
+const goneNote = (gone: number, of: number): string => `${gone} of ${of} saved parts of this render were gone`
+
+/**
+ * The saved job of this kind, ready to resume: one whose finished units are gone (the browser cleared the site's storage) is discarded and
+ * the render starts again from the beginning, with `note` saying why. Never throws for that: it is not the user's problem to solve.
+ */
+export async function loadResumableJob(kind: JobKind, note?: (text: string) => void): Promise<JobState | null> {
+    const job = await loadJob(kind)
+    if (!job || job.unitsDone <= 0) return job
+    const gone = await missingUnits(job)
+    if (!gone || gone.length === 0) return job
+    note?.(`${goneNote(gone.length, job.unitsDone)} (the browser clears a site's storage when the disk fills up): started again from the beginning`)
+    await discardJob(kind)
+    return null
+}
+
+/**
+ * A journaled render ended without a file. Cancelled: the job is forgotten. Failed: it stays for Resume unless some of its finished units are
+ * gone (storage cleared, or the final copy into the file had deleted the units it copied before it failed); then it is discarded at once
+ * (its other units free their space) and the next export starts from the beginning: true then, so the user is told (lostProgress).
+ * Only while `claim` still owns the journal.
+ */
+export async function settleFailedJournal(kind: JobKind, claim: number, cancelled: boolean, note?: (text: string) => void): Promise<boolean> {
+    if (!ownsJournal(kind, claim)) return false
+    if (cancelled) { await discardJob(kind); return false }
+    const job = await loadJob(kind)
+    if (!job || job.unitsDone <= 0) return false
+    const gone = await missingUnits(job)
+    if (!gone || gone.length === 0) return false
+    note?.(`${goneNote(gone.length, job.unitsDone)} after the failure: the saved progress was discarded, so the next export starts again from the beginning`)
+    await discardJob(kind)
+    return true
+}
+
 /** True when this browser can keep unit logs (OPFS writable files). */
 export async function canJournal(kind: LogKind): Promise<boolean> {
     const d = await dir(kind, true)
@@ -175,11 +229,17 @@ export async function openUnit(kind: LogKind, index: number): Promise<UnitWriter
     }
 }
 
+/** (An output problem, never a graphics one: no re-render without graphics.) A unit to copy into the file is gone (Chrome clears a site's storage when the disk fills up); the saved job is then discarded and PROGRESS_LOST follows. */
+const CLEARED = 'The browser cleared this render\'s saved parts (it does that when the disk fills up).'
+
 /** Reads a finished unit's packets in order (8 MB at a time). */
 export async function* readUnit(kind: LogKind, index: number): AsyncGenerator<LogRecord> {
-    const d = await dir(kind, false)
-    if (!d) throw new Error('the render’s saved progress is gone')
-    const file = await (await d.getFileHandle(unitName(index))).getFile()
+    // Only a NotFoundError means the parts were cleared; a full disk fails every open (InvalidStateError) and says so.
+    let file: File
+    try {
+        const d = await (await navigator.storage.getDirectory()).getDirectoryHandle(dirOf(kind))
+        file = await (await d.getFileHandle(unitName(index))).getFile()
+    } catch (e) { throw isNotFound(e) ? new OutputTargetError(CLEARED) : asDiskFull(e) }
     const parser = new LogParser()
     const STEP = 8 * 1024 * 1024
     for (let o = 0; o < file.size; o += STEP) {

@@ -3,6 +3,13 @@ import { makeTarget } from './sourceInput'
 import { abortable } from './abortable'
 import { readUnit, removeUnit, type JobKind } from './renderJob'
 import { joinedUnitSample } from './encoderJoin'
+import { OutputTargetError } from './diskFull'
+
+/** The picked file went away part way through the copy: moved, deleted, or its permission withdrawn. */
+export const PICKED_FILE_LOST = "Couldn't finish writing to the file you picked — it was moved, deleted or access was taken away. Pick a place and render again."
+const named = (e: unknown, names: string[]): boolean => e instanceof Error && names.includes(e.name)
+/** NotAllowedError / NotFoundError from the picked file (as thrown, or as the cause of a wrapping error). */
+const pickedFileGone = (e: unknown): boolean => named(e, ['NotAllowedError', 'NotFoundError']) || (e instanceof Error && named(e.cause, ['NotAllowedError', 'NotFoundError']))
 
 /** Parameter sets per unit to put in-band on its key frames (H.264 units from different encoders, see encoderJoin). */
 export type UnitInband = { params: (Uint8Array[] | null)[]; lengthSize: number }
@@ -34,6 +41,8 @@ export async function muxUnits(kind: JobKind, name: string, unitCount: number, v
     } catch (e) {
         await output.cancel().catch(() => undefined)
         await discard()
+        // The units come from browser storage (a missing one says so itself): a lost file here is the picked one.
+        if (into && pickedFileGone(e)) throw Object.assign(new OutputTargetError(PICKED_FILE_LOST), { cause: e })
         throw e
     }
 }

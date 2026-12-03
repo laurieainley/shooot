@@ -8,7 +8,7 @@ vi.mock('idb-keyval', () => ({
 }))
 
 import { DiskFullError } from './diskFull'
-import { discardJob, openUnit, loadJob, saveJob, withTarget, type JobState } from './renderJob'
+import { claimJournal, discardJob, openUnit, readUnit, loadJob, loadResumableJob, missingUnits, saveJob, settleFailedJournal, withTarget, type JobState } from './renderJob'
 
 type Dir = { kind: 'directory'; files: Map<string, { kind: 'file'; name: string; move: (to: Dir, name: string) => Promise<void> }> }
 const dirs = new Map<string, Dir>()
@@ -110,5 +110,106 @@ describe('unit logs on a full disk', () => {
         stubWith(async () => ({ write: async () => { throw full() }, close: async () => { throw new DOMException('x', 'QuotaExceededError') }, abort: async () => undefined }))
         const w = await openUnit('highlights', 0)
         await expect(w.close()).rejects.toBeInstanceOf(DiskFullError)
+    })
+})
+
+describe('a saved job whose storage the browser cleared', () => {
+    const withUnits = (kind: 'highlights' | 'fullMatch', ...names: string[]): void => {
+        const d = makeDir(); for (const n of names) addFile(d, n); dirs.set(`render-job-${kind}`, d)
+    }
+    // The fake folder handle also answers getFileHandle (no create): NotFoundError for a missing unit, as OPFS does.
+    beforeEach(() => {
+        const base = root.getDirectoryHandle
+        vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({
+            ...root,
+            getDirectoryHandle: async (name: string, o?: { create?: boolean }) => {
+                const d = await base(name, o)
+                return Object.assign(d, { getFileHandle: async (n: string) => { const f = d.files.get(n); if (!f) throw new DOMException('nf', 'NotFoundError'); return f } })
+            },
+        }) } })
+    })
+
+    it('should resume a job whose finished units are all there', async () => {
+        await saveJob(job('highlights', 'reel'))
+        withUnits('highlights', 'u-0000.bin', 'u-0001.bin', 'u-0002.bin')
+        const notes: string[] = []
+        expect((await loadResumableJob('highlights', (t) => notes.push(t)))?.signature).toBe('reel')
+        expect(notes).toEqual([])
+    })
+    it('should discard a job whose folder is gone and start again, with a note and no error', async () => {
+        await saveJob(job('highlights', 'reel'))
+        const notes: string[] = []
+        expect(await loadResumableJob('highlights', (t) => notes.push(t))).toBeNull()
+        expect(await loadJob('highlights')).toBeNull()
+        expect(notes).toHaveLength(1)
+        expect(notes[0]).toMatch(/started again from the beginning/)
+    })
+    it('should discard a job whose progress points at units that are gone', async () => {
+        await saveJob(job('fullMatch', 'full'))
+        withUnits('fullMatch', 'u-0000.bin', 'u-0002.bin')
+        const notes: string[] = []
+        expect(await loadResumableJob('fullMatch', (t) => notes.push(t))).toBeNull()
+        expect(await loadJob('fullMatch')).toBeNull()
+        expect(dirs.has('render-job-fullMatch')).toBe(false)
+        expect(notes[0]).toMatch(/1 of 3/)
+    })
+    it('should keep the job when the browser cannot say (a full disk fails every open)', async () => {
+        await saveJob(job('highlights', 'reel'))
+        vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => { throw new DOMException('state had changed', 'InvalidStateError') } }) } })
+        expect(await missingUnits(job('highlights', 'reel'))).toBeNull()
+        expect((await loadResumableJob('highlights'))?.signature).toBe('reel')
+    })
+    it('should list the missing units', async () => {
+        withUnits('highlights', 'u-0001.bin')
+        expect(await missingUnits(job('highlights', 'reel'))).toEqual([0, 2])
+    })
+
+    it('should say plainly that the saved parts were cleared when a unit to copy is gone', async () => {
+        const read = async () => { const it = readUnit('highlights', 1); await it.next() }
+        await expect(read()).rejects.toThrow(/browser cleared this render's saved parts/)
+        withUnits('highlights', 'u-0000.bin')
+        await expect(read()).rejects.toThrow(/browser cleared this render's saved parts/)
+    })
+
+    it('should let a full disk through as a full disk, not as cleared parts', async () => {
+        const full = () => new DOMException('state had changed since it was read from disk', 'InvalidStateError')
+        vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => { throw full() } }) } })
+        const read = async () => { const it = readUnit('highlights', 0); await it.next() }
+        await expect(read()).rejects.toBeInstanceOf(DiskFullError)
+        vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => ({ getFileHandle: async () => { throw full() } }) }) } })
+        await expect(read()).rejects.toBeInstanceOf(DiskFullError)
+    })
+
+    describe('after a failed render', () => {
+        it('should discard a job whose final copy into the file had already deleted units (Resume could not work)', async () => {
+            await saveJob({ ...job('highlights', 'reel'), unitsDone: 3, unitCount: 3 })
+            withUnits('highlights', 'u-0002.bin') // units 0 and 1 were copied into the file and deleted before the write failed
+            const notes: string[] = []
+            expect(await settleFailedJournal('highlights', claimJournal('highlights'), false, (t) => notes.push(t))).toBe(true)
+            expect(await loadJob('highlights')).toBeNull()
+            expect(dirs.has('render-job-highlights')).toBe(false)
+            expect(notes[0]).toMatch(/starts again from the beginning/)
+        })
+        it('should keep a failed job whose units are all there, so it can be resumed', async () => {
+            await saveJob(job('highlights', 'reel'))
+            withUnits('highlights', 'u-0000.bin', 'u-0001.bin', 'u-0002.bin')
+            const notes: string[] = []
+            expect(await settleFailedJournal('highlights', claimJournal('highlights'), false, (t) => notes.push(t))).toBe(false)
+            expect((await loadJob('highlights'))?.signature).toBe('reel')
+            expect(notes).toEqual([])
+        })
+        it('should forget a cancelled job', async () => {
+            await saveJob(job('highlights', 'reel'))
+            withUnits('highlights', 'u-0000.bin', 'u-0001.bin', 'u-0002.bin')
+            await settleFailedJournal('highlights', claimJournal('highlights'), true)
+            expect(await loadJob('highlights')).toBeNull()
+        })
+        it('should leave the journal alone once a newer run owns it', async () => {
+            await saveJob(job('highlights', 'reel'))
+            const old = claimJournal('highlights')
+            claimJournal('highlights')
+            await settleFailedJournal('highlights', old, true)
+            expect((await loadJob('highlights'))?.signature).toBe('reel')
+        })
     })
 })

@@ -34,6 +34,11 @@ export function forgetPrepared(id: string | null, kind?: string): void {
     const r = read(id)
     if (r[kind]) { delete r[kind]; write(id, r) }
 }
+/** Forgets this project's share of a kind if it is the share of this plan (the parts the plan made are all gone). */
+export function forgetPreparedPlan(id: string, kind: string, signature: string): void {
+    const r = read(id)
+    if (r[kind]?.signature === signature) { delete r[kind]; write(id, r) }
+}
 export function forgetAllPrepared(): void {
     try {
         const keys: string[] = []
