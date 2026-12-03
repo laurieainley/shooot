@@ -7,7 +7,7 @@
 // a SHA-256 of EVERYTHING that decides the unit's packets: see `buildReuseKeys` (what the caller knows: footage, cut, graphics) and
 // `unitFacts` in transcodeEngine.ts (what only the engine knows: size, rate, bitrate, encoder, key frames, audio).
 // A wrong reuse is far worse than a miss, so anything unsure belongs in the key. A read problem anywhere is a miss.
-import { capPrepared, forgetAllPrepared } from '../prepare/prepared'
+import { forgetAllPrepared, forgetPreparedPlan } from '../prepare/prepared'
 import { noteDiskFull } from './diskFull'
 import { LogParser, encodeRecord, type LogRecord } from './packetLog'
 import { isSting, type GraphicsSpec, type OverlaySpec } from '../graphics/types'
@@ -205,7 +205,8 @@ export type CachedUnit = { records: AsyncIterable<LogRecord>; meta: UnitMeta }
 type Manifest = {
     v: 1
     kinds: Partial<Record<CacheKind, { at: number; units: string[]; sections: { k: string; u: string[] }[] }>>
-    prepared?: Partial<Record<CacheKind, { at: number; units: string[]; budget: number }>>
+    /** `project` / `signature`: whose plan it is (the project and plan the remembered prepared share is kept under); absent in older manifests. */
+    prepared?: Partial<Record<CacheKind, { at: number; units: string[]; budget: number; project?: string; signature?: string }>>
     /**
      * The units of the last prepared parts file loaded from another device (`bytes[i]` is the size of `units[i]`; `batch` names the file). Never evicted,
      * and allowed past the normal cap, until a newer file is loaded, the saved parts are cleared, or they are IMPORTED_KEEP_MS old.
@@ -336,8 +337,11 @@ function pruneMissing(m: Manifest, present: Set<string>): boolean {
 }
 
 /**
- * The prepared share the relink banner shows (localStorage) must not claim parts that are gone: when the browser cleared the site's storage the
- * share is forgotten; otherwise each kind is capped at the part of the preparer's plan still stored. Leaves it alone when the browser cannot say.
+ * The prepared share the relink banner shows (localStorage) must not claim parts that are gone. When the browser cleared the site's storage
+ * (the folder is gone, or holds no complete part) every share is forgotten. Otherwise the share of the project and plan the preparer's plan
+ * belongs to is forgotten when none of that plan's parts (made here, or loaded from another device under their portable keys) is stored.
+ * A share is never lowered in proportion (parts and seconds are not the same measure), and no other project's share is touched.
+ * Leaves everything alone when the browser cannot say.
  */
 export async function reconcilePrepared(): Promise<void> {
     let dir: DirHandle
@@ -349,12 +353,12 @@ export async function reconcilePrepared(): Promise<void> {
         return
     }
     try {
+        if (!dir.entries) return
         const present = await completeKeys(dir)
         if (present.size === 0) { forgetAllPrepared(); return }
         const m = await readManifest(dir)
         for (const [kind, p] of Object.entries(m.prepared ?? {})) {
-            if (!p || p.units.length === 0) continue
-            capPrepared(kind, Math.floor((100 * p.units.filter((u) => present.has(u)).length) / p.units.length))
+            if (p?.project && p.signature && p.units.length > 0 && !p.units.some((u) => present.has(u))) forgetPreparedPlan(p.project, kind, p.signature)
         }
     } catch { /* cannot say */ }
 }
@@ -432,6 +436,9 @@ export async function evictForRoom(need: number, spare: Set<string> = new Set())
     } catch { return 0 }
 }
 
+/** Whose plan the preparer keeps parts for: the project and plan signature its remembered share (prepare/prepared) is kept under. */
+export type PlanOwner = { project: string | null; signature: string }
+
 export type UnitStore = {
     /** Keys of the complete units in the store (one directory listing). */
     keys: () => Promise<Set<string>>
@@ -448,7 +455,7 @@ export type UnitStore = {
     /** Ends an export: the units it used become the kind's "last export", everything else goes, and the cap is applied. */
     finish: (kind: CacheKind, used: { units: string[]; sections: { k: string; u: string[] }[] }) => Promise<void>
     /** The preparer's plan for a kind: `keys` are protected from eviction (finished or not); `budget` is the bytes the cache may grow to for them. null = no plan any more. Never throws. */
-    prepare: (kind: CacheKind, plan: { keys: string[]; budget: number } | null) => Promise<void>
+    prepare: (kind: CacheKind, plan: { keys: string[]; budget: number; owner?: PlanOwner } | null) => Promise<void>
     /** The unit imported from another device under this portable key; null when there is none (or it is damaged). Never throws. */
     findPortable: (portable: string) => Promise<CachedUnit | null>
     /** Stores a unit prepared on another device (see `importUnit`). */
@@ -555,7 +562,7 @@ export function opfsUnitStore(): UnitStore {
                 if (!dir) return
                 const manifest = await readManifest(dir)
                 const prepared = { ...(manifest.prepared ?? {}) }
-                if (plan) prepared[kind] = { at: Date.now(), units: plan.keys, budget: plan.budget }
+                if (plan) prepared[kind] = { at: Date.now(), units: plan.keys, budget: plan.budget, ...(plan.owner?.project ? { project: plan.owner.project, signature: plan.owner.signature } : {}) }
                 else delete prepared[kind]
                 manifest.prepared = prepared
                 await writeManifest(dir, manifest)

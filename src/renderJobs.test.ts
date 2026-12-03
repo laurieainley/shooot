@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { DiskFullError } from './render/diskFull'
+import { markProgressLost, PROGRESS_LOST } from './render/lostProgress'
 import { createRenderJobs, type RenderJobDeps } from './renderJobs'
 import type { RenderRequest } from './renderJobs'
 import { resetTimelines, savedTimeline } from './renderTimelines'
@@ -448,5 +449,26 @@ describe('a full disk', () => {
         const { store } = setup(async (_c, _s, o) => { o.onDiagnostics?.(report); throw chrome() })
         await store.getState().start({ kind: 'highlights', quality: 'full' }, async () => req())
         expect(store.getState().job!.diagnostics?.notes.join('\n')).toMatch(/Disk full \(browser error: InvalidStateError/)
+    })
+})
+
+describe('a failed render whose saved progress was thrown away', () => {
+    const run = async (e: unknown, r: Partial<RenderRequest> = {}) => {
+        const { store } = setup(async () => { throw e })
+        await store.getState().start({ kind: 'fullMatch', quality: 'full' }, async () => ({ ...req(), ...r }))
+        return store.getState().job!
+    }
+    it('should say so after the reason, so a missing Resume is no surprise', async () => {
+        const job = await run(markProgressLost(new Error("Couldn't write the file.")))
+        expect(job.error).toBe(`Couldn't write the file. ${PROGRESS_LOST}`)
+    })
+    it('should keep the full-disk message (and its diagnostics note) and add the sentence', async () => {
+        const job = await run(markProgressLost(new DiskFullError('x', 'InvalidStateError: e', 'disk', true)), { bytes: 2.41e9, targetFile: {} as FileSystemFileHandle, resumable: { signature: 's', kind: 'fullMatch' } })
+        expect(job.error).toMatch(/^The place you picked to save to is full\./)
+        expect(job.error!.endsWith(` ${PROGRESS_LOST}`)).toBe(true)
+        expect(job.diagnostics?.notes.join('\n')).toMatch(/Disk full \(browser error: InvalidStateError: e\)/)
+    })
+    it('should say nothing of the kind when the progress was kept', async () => {
+        expect((await run(new Error('boom'))).error).toBe('boom')
     })
 })

@@ -33,11 +33,14 @@ export function RelinkBanner() {
     const missingKeys = [...new Set(waiting.map((e) => e.sourceFileKey).filter((k): k is string => !!k))]
     const show = waiting.length > 0 || (files.length === 0 && openFiles.length > 0)
     // The browser may have cleared the site's storage (a full disk) while the remembered share stayed: checked before it is shown.
-    const [checked, setChecked] = useState(false)
+    // Which match's check has answered (another match, or the banner shown again, is checked again before its share shows).
+    const [checked, setChecked] = useState<{ id: string | null } | null>(null)
     useEffect(() => {
         if (!show) return
         let live = true
-        void reconcilePrepared().finally(() => { if (live) setChecked(true) })
+        setChecked(null)
+        const id = matchId
+        void reconcilePrepared().finally(() => { if (live) setChecked({ id }) })
         return () => { live = false }
     }, [show, matchId])
     useEffect(() => {
@@ -70,7 +73,7 @@ export function RelinkBanner() {
     }
 
     const n = waiting.length
-    const prepared = checked ? preparedPercent(matchId) : 0
+    const prepared = checked && checked.id === matchId ? preparedPercent(matchId) : 0
     return (
         <div className="relink-banner" role="region" aria-label="Relink files">
             <p className="m-0">

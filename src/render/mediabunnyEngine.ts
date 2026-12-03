@@ -21,6 +21,7 @@ import { DEFAULT_COEF, WorkMeter, cutShare, detectDeviceClass, factsOfSource, pl
 import { tightenOverlays } from './tightOverlays'
 import { encodeReplayAudio } from './replayAudio'
 import { makeSilentAudio, type SilentAudio } from './silentAudio'
+import { markProgressLost } from './lostProgress'
 import { type JobKind, canJournal, claimJournal, settleFailedJournal, discardJob, loadResumableJob, openUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
 import type { Cut, CutTiming, GraphicsReport, RenderCard, RenderFn, RenderGraphics, RenderOptions, RenderOverlay, RenderSource } from './types'
 
@@ -587,8 +588,9 @@ async function renderOnce(cuts: Cut[], sources: RenderSource[], opts: RenderOpti
                 await direct.discard()
             }
             // A cancelled render is forgotten; anything else (a frozen tab, a failure) can be resumed.
-            if (journal) await settleFailedJournal(jobKind, claim, isAbort(e), (t) => diag.note(t)).catch(() => undefined)
-            throw e
+            // Saved progress that had to be thrown away is said in the message too (no Resume will be offered).
+            const lost = !!journal && await settleFailedJournal(jobKind, claim, isAbort(e), (t) => diag.note(t)).catch(() => false)
+            throw lost ? markProgressLost(e) : e
         }
     } finally {
         for (const s of opened) s?.input.dispose()

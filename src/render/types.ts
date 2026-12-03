@@ -98,6 +98,8 @@ export type PrepareHooks = {
     /** Bytes the plan's units are expected to take: the cache may grow to that. */
     budgetBytes: number
     onState: (s: PrepareState) => void
+    /** Whose plan this is (project id and plan signature), kept with the plan so a remembered prepared share can be checked against what is stored. */
+    owner?: { project: string | null; signature: string }
 }
 
 export type RenderGraphics = {

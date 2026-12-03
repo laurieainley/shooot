@@ -34,6 +34,14 @@ describe('Preparer', () => {
     beforeEach(() => { vi.useFakeTimers() })
     afterEach(() => { vi.useRealTimers() })
 
+    it('should tell the engine whose plan it prepares (the stored parts say which project and plan they are for)', async () => {
+        const { p, passes } = setup()
+        p.start()
+        await settle()
+        expect(passes[0].hooks.owner).toEqual({ project: 'p1', signature: 's1' })
+        p.stop()
+    })
+
     it('should start soon after files are linked, prepare the plan once, and say Ready', async () => {
         const { p, passes, logs } = setup()
         p.start()

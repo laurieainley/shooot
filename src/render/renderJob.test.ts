@@ -171,12 +171,21 @@ describe('a saved job whose storage the browser cleared', () => {
         await expect(read()).rejects.toThrow(/browser cleared this render's saved parts/)
     })
 
+    it('should let a full disk through as a full disk, not as cleared parts', async () => {
+        const full = () => new DOMException('state had changed since it was read from disk', 'InvalidStateError')
+        vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => { throw full() } }) } })
+        const read = async () => { const it = readUnit('highlights', 0); await it.next() }
+        await expect(read()).rejects.toBeInstanceOf(DiskFullError)
+        vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => ({ getFileHandle: async () => { throw full() } }) }) } })
+        await expect(read()).rejects.toBeInstanceOf(DiskFullError)
+    })
+
     describe('after a failed render', () => {
         it('should discard a job whose final copy into the file had already deleted units (Resume could not work)', async () => {
             await saveJob({ ...job('highlights', 'reel'), unitsDone: 3, unitCount: 3 })
             withUnits('highlights', 'u-0002.bin') // units 0 and 1 were copied into the file and deleted before the write failed
             const notes: string[] = []
-            await settleFailedJournal('highlights', claimJournal('highlights'), false, (t) => notes.push(t))
+            expect(await settleFailedJournal('highlights', claimJournal('highlights'), false, (t) => notes.push(t))).toBe(true)
             expect(await loadJob('highlights')).toBeNull()
             expect(dirs.has('render-job-highlights')).toBe(false)
             expect(notes[0]).toMatch(/starts again from the beginning/)
@@ -185,7 +194,7 @@ describe('a saved job whose storage the browser cleared', () => {
             await saveJob(job('highlights', 'reel'))
             withUnits('highlights', 'u-0000.bin', 'u-0001.bin', 'u-0002.bin')
             const notes: string[] = []
-            await settleFailedJournal('highlights', claimJournal('highlights'), false, (t) => notes.push(t))
+            expect(await settleFailedJournal('highlights', claimJournal('highlights'), false, (t) => notes.push(t))).toBe(false)
             expect((await loadJob('highlights'))?.signature).toBe('reel')
             expect(notes).toEqual([])
         })

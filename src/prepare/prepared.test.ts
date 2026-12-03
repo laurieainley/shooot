@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from 'vitest'
-import { capPrepared, forgetAllPrepared, forgetPrepared, preparedPercent, rememberPrepared, syncPrepared } from './prepared'
+import { forgetAllPrepared, forgetPreparedPlan, forgetPrepared, preparedPercent, rememberPrepared, syncPrepared } from './prepared'
 
 describe('prepared progress memory', () => {
     afterEach(() => { localStorage.clear() })
@@ -36,18 +36,15 @@ describe('prepared progress memory', () => {
         forgetAllPrepared()
         expect(preparedPercent('p2')).toBe(0)
     })
-    it('should cap one kind in every project at what is still there, and forget it at 0', () => {
+    it('should forget a kind of one project only when its plan is the one given', () => {
         rememberPrepared('p1', 'fullMatch', 's1', '4k', 80)
         rememberPrepared('p1', 'highlights', 'h1', '4k', 60)
         rememberPrepared('p2', 'fullMatch', 's1', '4k', 10)
-        capPrepared('fullMatch', 25)
+        forgetPreparedPlan('p1', 'fullMatch', 'other')
+        expect(preparedPercent('p1')).toBe(80)
+        forgetPreparedPlan('p1', 'fullMatch', 's1')
         expect(preparedPercent('p1')).toBe(60)
         expect(preparedPercent('p2')).toBe(10)
-        capPrepared('highlights', 0)
-        expect(preparedPercent('p1')).toBe(25)
-        capPrepared('fullMatch', 0)
-        expect(preparedPercent('p1')).toBe(0)
-        expect(localStorage.length).toBe(0)
     })
     it('should ignore junk and the old single-number format', () => {
         localStorage.setItem('shooot-prepared:p1', '62')

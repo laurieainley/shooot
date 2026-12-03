@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { capPrepared, forgetAllPrepared } from '../prepare/prepared'
+import { forgetAllPrepared, forgetPreparedPlan } from '../prepare/prepared'
 import { takeDiskFull } from './diskFull'
 
-vi.mock('../prepare/prepared', async (orig) => ({ ...(await orig<typeof import('../prepare/prepared')>()), forgetAllPrepared: vi.fn(), capPrepared: vi.fn() }))
+vi.mock('../prepare/prepared', async (orig) => ({ ...(await orig<typeof import('../prepare/prepared')>()), forgetAllPrepared: vi.fn(), forgetPreparedPlan: vi.fn() }))
 import { clearUnitCache, evictSavedParts, importUnit, importedParts, opfsUnitStore, reconcilePrepared, IMPORTED_KEEP_MS } from './unitCache'
 import type { LogRecord } from './packetLog'
 
@@ -249,24 +249,45 @@ describe('the prepared share after the browser cleared storage', () => {
         await reconcilePrepared()
         expect(forgetAllPrepared).toHaveBeenCalledTimes(1)
     })
-    it('should cap each kind at the share of its plan still there', async () => {
+    const owner = { project: 'p1', signature: 's1' }
+    const clear = (): void => { vi.mocked(forgetAllPrepared).mockClear(); vi.mocked(forgetPreparedPlan).mockClear() }
+    it('should keep the share of a plan while any of its parts is stored, and never lower it', async () => {
+        install()
+        const store = opfsUnitStore()
+        await store.save(P1, records(2), { applied: [], video: meta.video })
+        await store.prepare('fullMatch', { keys: [P1, P2, P3, 'e'.repeat(32)], budget: 100, owner })
+        clear()
+        await reconcilePrepared()
+        expect(forgetAllPrepared).not.toHaveBeenCalled()
+        expect(forgetPreparedPlan).not.toHaveBeenCalled()
+    })
+    it('should count parts loaded from another device (the plan names them by their portable key)', async () => {
+        install()
+        expect(await importUnit(P3, records(2), meta)).toBe(true)
+        // Fully prepared from a phone: the local keys are never made, the portable ones are stored.
+        await opfsUnitStore().prepare('fullMatch', { keys: [P1, P2, P3], budget: 100, owner })
+        clear()
+        await reconcilePrepared()
+        expect(forgetPreparedPlan).not.toHaveBeenCalled()
+    })
+    it('should forget the share of the project whose plan has no part left, and only that one', async () => {
         const root = install()
         const store = opfsUnitStore()
         await store.save(P1, records(2), { applied: [], video: meta.video })
-        await store.prepare('fullMatch', { keys: [P1, P2, P3, 'e'.repeat(32)], budget: 100 })
-        await store.prepare('highlights', { keys: [P2], budget: 100 })
-        void root
-        vi.mocked(forgetAllPrepared).mockClear(); vi.mocked(capPrepared).mockClear()
+        await store.prepare('fullMatch', { keys: [P2, P3], budget: 100, owner })
+        await store.prepare('highlights', { keys: [P2], budget: 100 }) // an older manifest: nobody to forget
+        expect((await manifestOf(root) as { prepared: { fullMatch: { project: string; signature: string } } }).prepared.fullMatch).toMatchObject(owner)
+        clear()
         await reconcilePrepared()
         expect(forgetAllPrepared).not.toHaveBeenCalled()
-        expect(capPrepared).toHaveBeenCalledWith('fullMatch', 25)
-        expect(capPrepared).toHaveBeenCalledWith('highlights', 0)
+        expect(forgetPreparedPlan).toHaveBeenCalledTimes(1)
+        expect(forgetPreparedPlan).toHaveBeenCalledWith('p1', 'fullMatch', 's1')
     })
     it('should leave the shares alone when the browser cannot say', async () => {
         vi.stubGlobal('navigator', { storage: { getDirectory: async () => { throw new DOMException('state had changed', 'InvalidStateError') } } })
-        vi.mocked(forgetAllPrepared).mockClear(); vi.mocked(capPrepared).mockClear()
+        vi.mocked(forgetAllPrepared).mockClear(); vi.mocked(forgetPreparedPlan).mockClear()
         await reconcilePrepared()
         expect(forgetAllPrepared).not.toHaveBeenCalled()
-        expect(capPrepared).not.toHaveBeenCalled()
+        expect(forgetPreparedPlan).not.toHaveBeenCalled()
     })
 })

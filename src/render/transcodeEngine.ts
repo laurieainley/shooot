@@ -22,6 +22,7 @@ import { ReuseLedger, pickCachedUnit, portableToKeep } from './cachedUnit'
 import { admitsUnit, outputColorSpace, planEncoderJoin, sameVideo, type UnitVideo } from './encoderJoin'
 import { toU8 } from './nal'
 import { coverRect } from './outputSize'
+import { markProgressLost } from './lostProgress'
 import { type JobKind, type LogKind, canJournal, claimJournal, settleFailedJournal, discardJob, loadResumableJob, openUnit, readUnit, removeUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
 import { GlScaler, isDownscale, probeDirectScale } from './downscale'
 import { GpuPath } from './gpuScaler'
@@ -953,7 +954,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
             }
             prep!.onState(snapshot())
             // The plan lists the imported parts it relies on too, so no eviction takes them.
-            await store!.prepare(reuse!.which, { keys: [...unitKeys.filter((k): k is string => !!k), ...units.flatMap((_, u) => (importedHit(u) ? [portableKeys[u]!] : []))], budget: prep!.budgetBytes })
+            await store!.prepare(reuse!.which, { keys: [...unitKeys.filter((k): k is string => !!k), ...units.flatMap((_, u) => (importedHit(u) ? [portableKeys[u]!] : []))], budget: prep!.budgetBytes, ...(prep!.owner ? { owner: prep!.owner } : {}) })
             await store!.trim() // units no plan refers to any more (older edits) go before new ones are added
             const todo = units.map((_, u) => u).filter((u) => unitKeys[u] && !have.has(unitKeys[u]!))
             const finishUnit = (u: number): void => { if (usedKeys.has(u)) { have.add(unitKeys[u]!); prep!.onState(snapshot()) } }
@@ -1132,10 +1133,11 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
                 await direct.discard()
             }
             // A cancelled render is forgotten; anything else (a frozen tab, a failure) can be resumed.
-            if (journal) await settleFailedJournal(jobKind, claim, isAbort(e), (t) => diag.note(t)).catch(() => undefined)
+            // Saved progress that had to be thrown away is said in the message too (no Resume will be offered).
+            const lost = !!journal && await settleFailedJournal(jobKind, claim, isAbort(e), (t) => diag.note(t)).catch(() => false)
             if (store && isAbort(e)) await store.trim() // the parts a cancelled export saved are not any kind's "last export"
             if (!isAbort(e)) diag.note(`Re-encode failed: ${errorInfo(e).message}`)
-            throw e
+            throw lost ? markProgressLost(e) : e
         }
     } finally {
         for (const s of opened) s?.input.dispose()
