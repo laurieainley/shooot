@@ -22,7 +22,7 @@ import { ReuseLedger, pickCachedUnit, portableToKeep } from './cachedUnit'
 import { admitsUnit, outputColorSpace, planEncoderJoin, sameVideo, type UnitVideo } from './encoderJoin'
 import { toU8 } from './nal'
 import { coverRect } from './outputSize'
-import { type JobKind, type LogKind, canJournal, claimJournal, ownsJournal, discardJob, loadJob, openUnit, readUnit, removeUnit, saveJob, type JobState, type UnitWriter } from './renderJob'
+import { type JobKind, type LogKind, canJournal, claimJournal, ownsJournal, discardJob, loadJob, openUnit, readUnit, removeUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
 import { GlScaler, isDownscale, probeDirectScale } from './downscale'
 import { GpuPath } from './gpuScaler'
 import { encodeReplayAudio } from './replayAudio'
@@ -208,7 +208,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
         // Units run PARALLEL_UNITS at a time when the render is journaled (the bench can force 1, 2 or 3); the plan then makes sure there are enough of them.
         const prep = opts.prepare
         const journaled = opts.resumable && !prep ? await canJournal(jobKind) : false
-        // "Save to file…" has no journal but runs units in parallel too: the unit in line streams into the file, the others buffer in memory (see orderedSink).
+        // A direct save into a picked file (no journal) runs units in parallel too: the unit in line streams into the file, the others buffer in memory (see orderedSink).
         const parallelN = journaled || exp?.targetFile ? Math.max(1, Math.floor(exp?.parallelUnits ?? PARALLEL_UNITS)) : 1
         // Units of the last export of this kind that no edit touched are reused (journaled re-encodes only); their boundaries must then not shift with the edit.
         // Reading cached units needs no journal: "Save to file…" and the background preparer reuse them too (only a journaled render also keeps new ones).
@@ -399,7 +399,9 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
             const fresh = takeImportedRestart(opts.resumable!.signature)
             const same = !fresh && prev && prev.signature === opts.resumable!.signature && prev.graphics === !!g && prev.unitCount === units.length
             if (same && prev.unitsDone > 0 && prev.video) {
-                journal = { state: prev }
+                // The units are saved in browser storage; the file they end up in is whichever this run was given (a picked file, or none).
+                journal = { state: withTarget(prev, exp?.targetFile) }
+                await saveJob(journal.state)
                 startUnit = prev.unitsDone
                 vConfig = prev.video
                 // (A job saved before units kept their own records had one encoder: its record stands for every finished unit.)
@@ -422,6 +424,7 @@ export async function renderTranscoded(cuts: Cut[], sources: RenderSource[], opt
                     kind: opts.resumable!.kind, signature: opts.resumable!.signature, outputName, graphics: !!g,
                     unitsDone: 0, unitCount: units.length, cursor: 0, done: 0, total: totalWork, copied: false, report: null,
                     video: null, audio: aConfig, updatedAt: Date.now(),
+                    ...(exp?.targetFile ? { targetFile: exp.targetFile } : {}),
                 }
                 await saveJob(state)
                 journal = { state }

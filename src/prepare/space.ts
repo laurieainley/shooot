@@ -19,6 +19,8 @@ export type SpaceInput = {
     availableBytes: number | null
     /** A smaller quality to suggest, and what its parts would take. */
     alternative?: { label: string; needBytes: number } | null
+    /** The save-to-a-file button's name here (Render and save… on a computer, else "Save to file…"). */
+    saveAction?: string
 }
 
 export type SpaceVerdict = { fits: boolean; neededBytes: number; availableBytes: number | null; message: string | null }
@@ -34,7 +36,7 @@ export function spaceVerdict(i: SpaceInput): SpaceVerdict {
     const alt = i.alternative && i.committedBytes + i.alternative.needBytes + (i.marginBytes > 0 ? marginFor(i.alternative.needBytes, false) : 0) <= i.availableBytes ? i.alternative : null
     const message = `Not enough space to prepare the ${i.what} at ${i.qualityLabel}. Needs ${formatBytes(neededBytes)}, ${formatBytes(i.availableBytes)} available`
         + ` — free about ${formatBytes(short)} on this device to enable it.`
-        + (i.marginBytes > 0 ? ' (That includes room for the export to build its file; Save to file needs less.)' : '')
+        + (i.marginBytes > 0 ? ` (That includes room for the export to build its file; ${i.saveAction ?? 'Save to file…'} needs less.)` : '')
         + (alt ? ` (Or choose ${alt.label}, which needs ${formatBytes(i.committedBytes + alt.needBytes + (i.marginBytes > 0 ? marginFor(alt.needBytes, false) : 0))}.)` : '')
     return { fits: false, neededBytes, availableBytes: i.availableBytes, message }
 }

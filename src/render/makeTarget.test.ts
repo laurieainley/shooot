@@ -127,6 +127,36 @@ describe('makeTarget', () => {
         await expect(w2.close()).rejects.toBeInstanceOf(DiskFullError)
     })
 
+    it('should say the picked place is full when writing or closing a picked file fails for want of room', async () => {
+        const fail = { write: async () => { throw chromeFull() }, close: async () => { throw quota() }, abort: async () => undefined }
+        stubRoot(async () => goodHandle)
+        const picked = { name: 'mine.mp4', createWritable: async () => fail, getFile: async () => new File([], 'mine.mp4') } as unknown as FileSystemFileHandle
+        type Chunk = { type: 'write'; data: Uint8Array; position: number }
+        const writerOf = async () => ((await makeTarget('a.mp4', picked)).target as unknown as { _writable: WritableStream<Chunk> })._writable.getWriter()
+        const onWrite = await (await writerOf()).write({ type: 'write', data: new Uint8Array(4), position: 0 }).catch((e) => e)
+        expect(onWrite).toBeInstanceOf(DiskFullError)
+        expect(onWrite.picked).toBe(true)
+        const onClose = await (await writerOf()).close().catch((e) => e)
+        expect(onClose).toBeInstanceOf(DiskFullError)
+        expect(onClose.picked).toBe(true)
+    })
+
+    it('should keep blaming browser storage (not a picked place) for its own file', async () => {
+        const fail = { write: async () => { throw chromeFull() }, close: async () => undefined, abort: async () => undefined }
+        stubRoot(async () => ({ createWritable: async () => fail, getFile: async () => new File([], 'x') }))
+        type Chunk = { type: 'write'; data: Uint8Array; position: number }
+        const w = ((await makeTarget('a.mp4')).target as unknown as { _writable: WritableStream<Chunk> })._writable.getWriter()
+        const e = await w.write({ type: 'write', data: new Uint8Array(4), position: 0 }).catch((x) => x)
+        expect(e.picked).toBe(false)
+    })
+
+    it('should name the save button the user has in its hints', async () => {
+        stubRoot(async () => { throw new DOMException('locked', 'NoModificationAllowedError') })
+        await expect(makeTarget('a.mp4')).rejects.toThrow(/use "Save to file…"/)
+        vi.stubGlobal('showSaveFilePicker', () => undefined)
+        await expect(makeTarget('a.mp4')).rejects.toThrow(/use "Render and save…"/)
+    })
+
     it('should name the browser error when OPFS keeps failing, never buffering', async () => {
         stubRoot(async () => { throw new DOMException('locked', 'NoModificationAllowedError') })
         const p = makeTarget('a.mp4')

@@ -12,6 +12,7 @@ import type { RenderRequest } from '../renderJobs'
 import { PARALLEL_UNITS } from '../render/transcodePlan'
 import { Gate } from './gate'
 import { marginFor, spaceVerdict } from './space'
+import { saveActionName } from '../utils/savePicker'
 import type { PrepareRecord } from '../exportLog'
 
 /** Quiet time after an edit before the plan is looked at again. */
@@ -285,6 +286,7 @@ export class Preparer {
         return spaceVerdict({
             what: NAMES[w.kind], qualityLabel: LABEL[w.quality], needBytes: w.plan.bytes, committedBytes: committed,
             marginBytes: marginFor(w.plan.bytes, this.deps.savesToFile()), availableBytes: await this.deps.available(), alternative: alt,
+            saveAction: saveActionName(),
         })
     }
 

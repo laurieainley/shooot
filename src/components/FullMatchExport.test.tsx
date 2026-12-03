@@ -222,3 +222,129 @@ describe('FullMatchExport', () => {
         })
     })
 })
+
+describe('FullMatchExport saving to a picked file', () => {
+    const withPicker = (handle: unknown = { name: 'mine.mp4' }) => {
+        const picker = vi.fn(async () => handle)
+        ;(globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = picker
+        return picker
+    }
+    const stubStorage = (estimate: unknown) => Object.defineProperty(navigator, 'storage', { value: { estimate, getDirectory: async () => { throw new Error('no opfs') } }, configurable: true })
+    beforeEach(() => {
+        renderReel.mockReset()
+        resetRenderJobs()
+        saved.job = null
+        setCoarsePointer(false)
+        useAppState.setState({
+            files: [big('GX010001.MP4', 1), big('GX020001.MP4', 1.5)].map((f) => ({ ...f, width: 3840, height: 2160 })), cumulativeOffsets: [0, 600],
+            events: [{ id: 'k', type: 'kick_off', matchTimeSec: 60, sourceFileIndex: 0 }, { id: 'w', type: 'final_whistle', matchTimeSec: 540, sourceFileIndex: 1 }],
+            fullMatch: { cards: false, scoreBug: 'off', intervalMin: 5, captions: false, replays: false, quality: 'original' }, matchdayLabel: null,
+        })
+    })
+    afterEach(() => { delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker; Reflect.deleteProperty(navigator, 'storage') })
+
+    it('should make Render and save… the main button on a computer, resumable into the picked file', async () => {
+        const handle = { name: 'mine.mp4' }
+        withPicker(handle)
+        renderReel.mockResolvedValue(new File(['x'], 'mine.mp4'))
+        render(<FullMatchExport />)
+        expect(screen.getByRole('button', { name: 'Render and download' })).toHaveClass('btn-quiet')
+        await userEvent.click(screen.getByRole('button', { name: 'Render and save…' }))
+        await waitFor(() => expect(renderReel).toHaveBeenCalled())
+        const opts = renderReel.mock.calls[0][2]
+        expect(opts.experiments.targetFile).toBe(handle)
+        expect(opts.resumable.kind).toBe('fullMatch')
+    })
+
+    it('should write a file too big for the browser’s storage straight into the picked file (not resumable), and say so', async () => {
+        useAppState.setState({ files: [big('GX010001.MP4', 40), big('GX020001.MP4', 40)].map((f) => ({ ...f, width: 3840, height: 2160 })) })
+        stubStorage(async () => ({ quota: 10.8e9, usage: 0 }))
+        withPicker()
+        renderReel.mockResolvedValue(new File(['x'], 'mine.mp4'))
+        render(<FullMatchExport />)
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Render and download · 4K' })).toBeInTheDocument())
+        expect(screen.getByRole('radio', { name: /^Original/ })).toBeChecked() // the save button keeps the choice
+        expect(screen.getByText(/Original is too big for this browser’s storage: only Render and save… can write it/)).toBeInTheDocument()
+        expect(screen.getByText(/Can’t resume if interrupted/)).toBeInTheDocument()
+        await userEvent.click(screen.getByRole('button', { name: 'Render and save…' }))
+        await waitFor(() => expect(renderReel).toHaveBeenCalled())
+        expect(renderReel.mock.calls[0][2].resumable).toBeUndefined()
+    })
+
+    describe('resuming after a reload', () => {
+        const pickedJob = (handle: unknown) => {
+            const plan = fullMatchExport(useAppState.getState(), 'full')
+            saved.job = { kind: 'fullMatch', signature: plan.signature, outputName: 'full-match.mp4', unitsDone: 2, unitCount: 4, done: 50, total: 100, updatedAt: 1, targetFile: handle }
+        }
+        const fileHandle = (perm: 'granted' | 'denied') => ({
+            name: 'mine.mp4',
+            queryPermission: vi.fn(async () => 'prompt'),
+            requestPermission: vi.fn(async () => perm),
+            getFile: vi.fn(async () => new File([], 'mine.mp4')),
+        })
+
+        it('should say which file it is saving into and carry on into it once allowed', async () => {
+            const h = fileHandle('granted')
+            pickedJob(h)
+            withPicker()
+            renderReel.mockResolvedValue(new File(['x'], 'mine.mp4'))
+            render(<FullMatchExport />)
+            await userEvent.click(await screen.findByRole('button', { name: 'Resume render' }))
+            expect(screen.getByText(/saving into/i)).toHaveTextContent('mine.mp4')
+            await waitFor(() => expect(renderReel).toHaveBeenCalled())
+            expect(h.requestPermission).toHaveBeenCalledWith({ mode: 'readwrite' })
+            expect(renderReel.mock.calls[0][2].experiments.targetFile).toBe(h)
+        })
+
+        it('should make Resume the only lime button while an unfinished render is offered', async () => {
+            pickedJob(fileHandle('granted'))
+            withPicker()
+            render(<FullMatchExport />)
+            expect(await screen.findByRole('button', { name: 'Resume render' })).toHaveClass('btn-primary')
+            expect(screen.getByRole('button', { name: 'Render and save…' })).toHaveClass('btn-quiet')
+        })
+
+        it('should not let Resume be pressed again while it asks for permission', async () => {
+            const h = { ...fileHandle('granted'), requestPermission: vi.fn(() => new Promise(() => undefined)) }
+            pickedJob(h)
+            withPicker()
+            render(<FullMatchExport />)
+            await userEvent.click(await screen.findByRole('button', { name: 'Resume render' }))
+            expect(screen.getByRole('button', { name: 'Resume render' })).toBeDisabled()
+            expect(h.requestPermission).toHaveBeenCalledTimes(1)
+        })
+
+        it('should forget "Choose where to save…" once the saved render changes (another render ran)', async () => {
+            pickedJob(fileHandle('denied'))
+            withPicker()
+            render(<FullMatchExport />)
+            await userEvent.click(await screen.findByRole('button', { name: 'Resume render' }))
+            expect(await screen.findByRole('button', { name: 'Choose where to save…' })).toBeInTheDocument()
+            // A render starts and stops: the panel re-reads the saved job, now a newer one.
+            saved.job = { ...(saved.job as object), updatedAt: 2, targetFile: fileHandle('granted') }
+            renderReel.mockResolvedValue(new File(['x'], 'full-match.mp4'))
+            await userEvent.click(screen.getByRole('button', { name: 'Render and download' }))
+            await waitFor(() => expect(renderReel).toHaveBeenCalled())
+            expect(await screen.findByRole('button', { name: 'Resume render' })).toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: 'Choose where to save…' })).toBeNull()
+        })
+
+        it('should ask to pick again, never download, when it may not write there any more', async () => {
+            pickedJob(fileHandle('denied'))
+            const other = { name: 'again.mp4' }
+            const picker = withPicker(other)
+            renderReel.mockResolvedValue(new File(['x'], 'again.mp4'))
+            render(<FullMatchExport />)
+            await userEvent.click(await screen.findByRole('button', { name: 'Resume render' }))
+            const choose = await screen.findByRole('button', { name: 'Choose where to save…' })
+            expect(screen.getByText(/can’t save into/i)).toHaveTextContent('mine.mp4')
+            expect(renderReel).not.toHaveBeenCalled()
+            await userEvent.click(choose)
+            await waitFor(() => expect(renderReel).toHaveBeenCalled())
+            expect(picker).toHaveBeenCalled()
+            const opts = renderReel.mock.calls[0][2]
+            expect(opts.experiments.targetFile).toBe(other)
+            expect(opts.resumable.signature).toBe(fullMatchExport(useAppState.getState(), 'full').signature)
+        })
+    })
+})

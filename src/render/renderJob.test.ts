@@ -8,7 +8,7 @@ vi.mock('idb-keyval', () => ({
 }))
 
 import { DiskFullError } from './diskFull'
-import { discardJob, openUnit, loadJob, saveJob, type JobState } from './renderJob'
+import { discardJob, openUnit, loadJob, saveJob, withTarget, type JobState } from './renderJob'
 
 type Dir = { kind: 'directory'; files: Map<string, { kind: 'file'; name: string; move: (to: Dir, name: string) => Promise<void> }> }
 const dirs = new Map<string, Dir>()
@@ -59,6 +59,21 @@ describe('saved jobs per kind', () => {
         await discardJob()
         expect(store.size).toBe(0)
         expect(dirs.size).toBe(0)
+    })
+})
+
+describe('the file a job saves into', () => {
+    it('should keep the picked file with the job, so a resume after a reload writes into it', async () => {
+        const file = { name: 'mine.mp4' } as FileSystemFileHandle
+        await saveJob(withTarget(job('highlights', 'reel'), file))
+        expect((await loadJob('highlights'))?.targetFile).toBe(file)
+    })
+    it('should take the new file (or none) when a resumed render was given another', () => {
+        const picked = withTarget(job('highlights', 'reel'), { name: 'a.mp4' } as FileSystemFileHandle)
+        const other = { name: 'b.mp4' } as FileSystemFileHandle
+        expect(withTarget(picked, other).targetFile).toBe(other)
+        expect('targetFile' in withTarget(picked, undefined)).toBe(false)
+        expect(withTarget(picked, undefined).signature).toBe('reel')
     })
 })
 

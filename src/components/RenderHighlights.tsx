@@ -1,25 +1,26 @@
 import { useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppState } from '../state'
-import { estimatePlanTime, highlightsExport, planOutput, sourceFactsFor, type ExportState, type PlanOutput } from '../utils/exportPlans'
+import { estimatePlanTime, highlightsExport, planOutput, sourceFactsFor, type ExportPlan, type ExportState, type PlanOutput } from '../utils/exportPlans'
 import { saveExportToFile, startExport } from './renderRequest'
+import { useFileResume } from './useFileResume'
 import { useRenderJobs } from '../renderJobs'
 import { usePartsSave } from '../prepare/partsSave'
 import { useBaseline } from '../prepare/baseline'
 import type { RenderQuality } from '../utils/renderSources'
-import { applyStorageFit, qualityOptions, QUALITY_LABEL, resolveHighlightsQuality, saveToFileQuality } from '../utils/outputQuality'
+import { applyStorageFit, qualityOptions, resolveHighlightsQuality, saveToFileQuality, type OutputQuality } from '../utils/outputQuality'
 import { hasSavePicker } from '../utils/savePicker'
 import { MissingFullFiles } from './MissingFullFiles'
 import { OutputQualityField } from './OutputQualityField'
 import { RenderStatus } from './RenderStatus'
 import { ResumeOffer } from './ResumeOffer'
-import { SaveToFileNote } from './SaveToFileNote'
-import { useLayout } from './useMediaQuery'
+import { ExportActions } from './ExportActions'
+import { COARSE_QUERY, useLayout, useMediaQuery } from './useMediaQuery'
 import { useReencodeSupport } from './useReencodeSupport'
 import { useSavedJob } from './useSavedJob'
 import { useReusableParts } from './useReusableParts'
 import { useStorageRoom } from './useStorageRoom'
-import { renderButtonLabel, renderSummaryLine, SAVE_TO_FILE_HINT } from '../utils/renderSummary'
+import { renderSummaryLine } from '../utils/renderSummary'
 
 /** Export highlights: quality (Original / 4K / 1080p), the Render button with its size and time, preview with proxies, and the render's progress. */
 export function RenderHighlights() {
@@ -36,6 +37,7 @@ export function RenderHighlights() {
     const layout = useLayout()
     // Original is the slowest option on a phone, so a phone defaults to 1080p until the user chooses.
     const phone = layout === 'phone' || layout === 'landscape'
+    const coarse = useMediaQuery(COARSE_QUERY)
     const hasEvents = useAppState((s) => s.events.some((e) => !e.unlinked))
     const busy = useRenderJobs((s) => s.job?.phase === 'running')
     const baseline = useBaseline()
@@ -65,54 +67,62 @@ export function RenderHighlights() {
 
     const chosen = options.find((o) => o.id === effective) ?? options[0]
 
-    // Save to file… writes straight to disk, so it keeps the chosen quality even when that is too big for the browser's storage.
+    // Saving into a picked file keeps the chosen quality even when it is too big for the browser's storage: that one is then written
+    // straight into the file (not resumable); the rest are built in browser storage first, as a download is, so they can resume.
     const canSave = hasSavePicker()
+    const first = canSave && !coarse
     const saveQuality = canSave ? saveToFileQuality(options, resolveHighlightsQuality(choice, phone), effective) : effective
-    const saveToFile = (): void => {
-        const plan = highlightsExport(useAppState.getState(), 'full', planOutput(saveQuality))
-        if (plan.missing.length > 0) {
-            setMissing(plan.missing)
-            return
-        }
+    // Original highlights are never resumable (a stream copy, quick): saved, they stream into the file as before.
+    const saveResumable = useMemo(() => highlightsExport(st, 'full', planOutput(saveQuality)).resumable, [st, saveQuality])
+    const direct = !saveResumable || !!options.find((o) => o.id === saveQuality)?.noRoom
+    /** The plan for this render, or null (and the missing full files listed) when some are not loaded. */
+    const planFor = (quality: RenderQuality, output?: PlanOutput): ExportPlan | null => {
+        const plan = highlightsExport(useAppState.getState(), quality, output)
+        if (plan.missing.length > 0) { setMissing(plan.missing); return null }
         setMissing([])
-        void saveExportToFile('highlights', plan, false) // the picker opens first, inside the click
+        return plan
+    }
+    const saveToFile = (): void => {
+        const plan = planFor('full', planOutput(saveQuality))
+        if (plan) void saveExportToFile('highlights', plan, false, { direct }) // the picker opens first, inside the click
     }
 
     const run = (quality: RenderQuality, output?: PlanOutput): void => {
-        const plan = highlightsExport(useAppState.getState(), quality, output)
-        if (plan.missing.length > 0) {
-            setMissing(plan.missing)
-            return
-        }
-        setMissing([])
-        startExport('highlights', quality, plan, false)
+        const plan = planFor(quality, output)
+        if (plan) startExport('highlights', quality, plan, false)
     }
 
     const job = saved.job
     // A saved render resumes as what it was: stream copy, a re-encode at either size, or the preview.
     const candidates: { quality: RenderQuality; output?: PlanOutput }[] = [{ quality: 'full' }, { quality: 'full', output: planOutput('4k') }, { quality: 'full', output: planOutput('1080p') }, { quality: 'preview' }]
     const matching = job ? candidates.find((c) => highlightsExport(useAppState.getState(), c.quality, c.output).signature === job.signature) : undefined
+    // A render that was saving into a picked file carries on into it (asking again for permission from this click), else asks where to save.
+    const fileResume = useFileResume('highlights', job, false)
+    const resume = (): void => {
+        const plan = planFor(matching!.quality, matching!.output)
+        if (!plan) return
+        if (job?.targetFile) fileResume.resume(plan)
+        else startExport('highlights', matching!.quality, plan, false)
+    }
+    const repickFile = (): void => {
+        const plan = planFor(matching!.quality, matching!.output)
+        if (plan) fileResume.choose(plan)
+    }
+    const summary = (q: OutputQuality): string => {
+        const o = options.find((x) => x.id === q) ?? chosen
+        return renderSummaryLine({ bytes: o.bytes, timeRange: o.timeRange, basis: o.timeBasis, seconds: base.seconds })
+    }
 
     return (
         <div className="flex flex-col gap-2">
-            <OutputQualityField name="highlights-quality" options={options} effective={effective} saveToFile={canSave ? { selected: saveQuality } : undefined} onChange={setQuality} fitNote={fitNote}>
+            <OutputQualityField name="highlights-quality" options={options} effective={effective} saveToFile={canSave ? { selected: saveQuality, first } : undefined} onChange={setQuality} fitNote={fitNote}>
                 {privateHint && <span className="toggle-row__hint">Private windows have very little storage; use a normal window for a long reel.</span>}
             </OutputQualityField>
-            <button onClick={() => run('full', planOutput(effective))} disabled={disabled} className="btn-primary w-full justify-center">
-                {renderButtonLabel('highlights', effective)}
-            </button>
-            {baseline && <p className="export-hint m-0">The next export ignores the prepared parts (for the timing comparison).</p>}
-            <p className="export-hint render-estimate m-0">{renderSummaryLine({ bytes: chosen.bytes, timeRange: chosen.timeRange, basis: chosen.timeBasis, seconds: base.seconds })}</p>
-            {canSave && (
-                <>
-                    <button onClick={saveToFile} disabled={disabled || busy} className="btn-quiet w-full justify-center">Save to file… ({QUALITY_LABEL[saveQuality]})</button>
-                    <p className="export-hint m-0">{SAVE_TO_FILE_HINT}</p>
-                    <SaveToFileNote />
-                </>
-            )}
+            <ExportActions noun="highlights" effective={effective} saveQuality={canSave ? saveQuality : null} saveFirst={first} direct={direct}
+                disabled={disabled} busy={busy} resumeOffered={!!job && !!matching} baseline={baseline} summary={summary} onRender={() => run('full', planOutput(effective))} onSave={saveToFile} />
             {job && (
-                <ResumeOffer job={job} matches={!!matching} filesLoaded={files.length > 0} busy={busy}
-                    onResume={() => run(matching!.quality, matching!.output)} onDiscard={() => void saved.discard()} />
+                <ResumeOffer job={job} matches={!!matching} filesLoaded={files.length > 0} busy={busy || fileResume.asking} repick={fileResume.repick}
+                    onResume={resume} onRepick={repickFile} onDiscard={() => void saved.discard()} />
             )}
             {hasProxies && (
                 <button onClick={() => run('preview')} disabled={disabled} className="btn-quiet w-full justify-center">

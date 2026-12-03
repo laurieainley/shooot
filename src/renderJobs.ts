@@ -9,7 +9,7 @@ import type { Cut, RenderFn, RenderGraphics, RenderSource, RenderTimeline } from
 import { saveTimeline } from './renderTimelines'
 import { isStorageFull, storageFullMessage } from './render/storage'
 import { browserErrorOf, fullKindOf, DiskFullError } from './render/diskFull'
-import { hasSavePicker } from './utils/savePicker'
+import { hasSavePicker, saveActionName } from './utils/savePicker'
 import type { JobKind } from './render/renderJob'
 import type { RenderQuality } from './utils/renderSources'
 import type { OutputQuality } from './render/transcodePlan'
@@ -35,7 +35,10 @@ export type RenderRequest = {
     output?: { quality: '4k' | '1080p'; videoBitrate: number }
     /** Re-encodes: what the engine needs to reuse parts of the last export of this kind (see render/unitCache). */
     reuse?: ReuseKeys
-    /** "Save to file…": the engine streams the MP4 straight into this file (no resumable journal, no download); it reads cached parts but does not add any. */
+    /**
+     * Render and save… / "Save to file…": the MP4 ends up in this file, with no download. With `resumable` too the units are journaled in
+     * browser storage and written into the file at the end (resume and parts from other devices work); without, it streams straight in.
+     */
     targetFile?: FileSystemFileHandle
     /** "Export without prepared parts": the unit cache is off for this render (nothing reused, nothing kept): the baseline to compare with. */
     withoutPrepared?: boolean
@@ -84,11 +87,15 @@ export type RenderJob = {
     finishedAt: number | null
 }
 
-/** The full-storage message for a failed render: the size is what the export needs free (about 2.2x the file for a download, which the browser also copies; 1.1x into a picked file). */
+/**
+ * The full-storage message for a failed render: the size is what the export needs free (about 2.2x the file for a download, which the browser
+ * also copies; 1.1x into a picked file, whose saved parts are deleted as they are copied in). A resumable render into a picked file also
+ * fills browser storage with its parts: the picked place is only blamed when the engine says the write into it failed.
+ */
 function fullMessage(e: unknown, req: RenderRequest | undefined, kind: JobKind): string {
-    const picked = !!req?.targetFile || (e instanceof DiskFullError && e.picked)
-    const needBytes = req?.bytes ? req.bytes * (picked ? 1.1 : 2.2) : undefined
-    return storageFullMessage({ kind: fullKindOf(e), picked, ...(needBytes ? { needBytes } : {}), saveToFile: hasSavePicker() && !picked && kind !== 'clip' })
+    const picked = e instanceof DiskFullError ? e.picked : !!req?.targetFile && !req.resumable
+    const needBytes = req?.bytes ? req.bytes * (req.targetFile ? 1.1 : 2.2) : undefined
+    return storageFullMessage({ kind: fullKindOf(e), picked, ...(needBytes ? { needBytes } : {}), ...(hasSavePicker() && !req?.targetFile && kind !== 'clip' ? { saveToFile: saveActionName() } : {}) })
 }
 
 export type RenderJobDeps = {
@@ -225,7 +232,7 @@ export function createRenderJobs(deps: RenderJobDeps): StoreApi<RenderJobsState>
                     const elapsed = deps.now() - startedAt
                     const priced = get().job?.id === id ? get().job!.estimateSec : undefined
                     // A run that reused parts of the last export is faster than the device is: it must not teach the learned rate.
-                    // A render into a picked file records like any other: its units run in parallel as a journaled render's do (the ones ahead wait in memory), and it is never resumed or reused.
+                    // A render into a picked file records like any other: its units run in parallel as a journaled render's do (on the direct path the ones ahead wait in memory).
                     if (priced && engine.started && engine.resumed === false && !get().job?.reused?.units) recordRender(output, priced, (deps.now() - engine.at) / 1000)
                     // Saved straight to disk: no object URL, no download.
                     const result = req.targetFile ? { file, url: '', downloaded: false, savedTo: req.targetFile.name } : (() => { const url = deps.createUrl(file); return { file, url, downloaded: deps.download(url, file.name) } })()

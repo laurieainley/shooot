@@ -27,4 +27,9 @@ describe('spaceVerdict', () => {
         expect(spaceVerdict({ ...base, needBytes: parts, marginBytes: 0, availableBytes: 20 * GB }).fits).toBe(true)
         expect(spaceVerdict({ ...base, needBytes: parts, committedBytes: 12 * GB, availableBytes: 20 * GB }).fits).toBe(false)
     })
+    it('should name the save button the user has when the margin is counted', () => {
+        const at = { ...base, needBytes: 10 * GB, marginBytes: 22 * GB, availableBytes: 20 * GB }
+        expect(spaceVerdict({ ...at, saveAction: 'Render and save…' }).message).toContain('(That includes room for the export to build its file; Render and save… needs less.)')
+        expect(spaceVerdict(at).message).toContain('Save to file… needs less.')
+    })
 })

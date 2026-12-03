@@ -35,6 +35,7 @@ describe('render storage', () => {
         expect(storageFullMessage()).toBe('This device\'s disk is full, or nearly. Free up some space and try again.')
         expect(storageFullMessage({ needBytes: 2.41e9 })).toMatch(/This export needs about 2\.5 GB free\. Free up some space and try again\./)
         expect(storageFullMessage({ saveToFile: true })).toMatch(/Save to file… needs less room/)
+        expect(storageFullMessage({ saveToFile: 'Render and save…' })).toMatch(/ Render and save… needs less room than a download\.$/)
         expect(storageFullMessage({ needBytes: 2e9 })).not.toMatch(/Save to file|Reload/)
         const quota = storageFullMessage({ kind: 'storage', needBytes: 2e9,  })
         expect(quota).toMatch(/^There isn't enough storage space for this export\. This export needs about 2 GB free\./)

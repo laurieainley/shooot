@@ -7,6 +7,7 @@ import { clearOldOutputs } from './storage'
 import { evictSavedParts } from './unitCache'
 import { DiskFullError, OutputTargetError, fullKindOf, guardDisk, isDiskFullFromOpfs, storageFullMessage } from './diskFull'
 import { fileSource } from './fileSource'
+import { saveActionName } from '../utils/savePicker'
 import { lengthSize } from './nal'
 import { KeyFrameLog, splitMoov } from './sampleEntries'
 import type { RenderSource } from './types'
@@ -95,7 +96,7 @@ export { OutputTargetError }
 
 const freshName = (name: string): string => name.replace(/(\.[^.]+)?$/, (ext) => `-${Date.now().toString(36)}${ext}`)
 const errName = (e: unknown): string => (e instanceof Error ? `${e.name}: ${e.message}` : String(e))
-const MEMORY_TOO_BIG = 'This render is too big to hold in memory in this window (the browser\'s private storage could not be used). Reload the tab and try again, or use "Save to file…" so it is written straight to disk.'
+const memoryTooBig = (): string => `This render is too big to hold in memory in this window (the browser's private storage could not be used). Reload the tab and try again, or use "${saveActionName()}" so it is written straight to disk.`
 
 /**
  * Opens the output. Memory is used only when the browser's private storage (OPFS) does not exist or cannot be opened at all (e.g. a private
@@ -166,7 +167,7 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
                 note?.(`Output target: OPFS file under a fresh name (first try: ${errName(first)})`)
             } catch (second) {
                 if (isDiskFullFromOpfs(second)) throw new DiskFullError(storageFullMessage({ kind: fullKindOf(second) }), errName(second), fullKindOf(second))
-                throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}; first try: ${errName(first)}). Reload this tab and try again, or use "Save to file…".`)
+                throw new OutputTargetError(`The browser could not open a file to render into (${errName(second)}; first try: ${errName(first)}). Reload this tab and try again, or use "${saveActionName()}".`)
             }
         }
     }
@@ -181,7 +182,7 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
             const data = cut !== null && c.position + c.data.length > cut ? c.data.subarray(0, Math.max(0, cut - c.position)) : c.data
             if (!data.length) return
             end = Math.max(end, c.position + data.length)
-            return guardDisk(() => writable.write({ type: 'write', position: c.position, data }))
+            return guardDisk(() => writable.write({ type: 'write', position: c.position, data }), !!into)
         },
         close: () => guardDisk(async () => {
             const moov = entries.finalMoov()
@@ -190,7 +191,7 @@ export async function makeTarget(name: string, into?: FileSystemFileHandle, note
                 if (end > moov.start + moov.data.length) await writable.truncate(moov.start + moov.data.length)
             }
             await writable.close()
-        }),
+        }, !!into),
         abort: () => writable.abort(),
     })
     const dir = root
@@ -217,7 +218,7 @@ function memoryTarget(): OutputTarget {
                 const moov = entries.finalMoov()
                 return moov?.split ? new Blob([whole.slice(0, moov.start), moov.data as Uint8Array<ArrayBuffer>], { type: 'video/mp4' }) : whole
             } catch (e) {
-                if (e instanceof RangeError) throw new OutputTargetError(MEMORY_TOO_BIG)
+                if (e instanceof RangeError) throw new OutputTargetError(memoryTooBig())
                 throw e
             }
         },
