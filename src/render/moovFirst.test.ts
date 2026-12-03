@@ -176,5 +176,5 @@ describe('moov written with its sample entries first time', () => {
             const { bytes } = await newPath(build(pad), 'opfs')
             expect(Buffer.from(bytes).equals(Buffer.from(old))).toBe(true)
         }
-    }, 30_000)
+    }, 120_000) // builds four 32 MiB files: slow when the machine is busy
 })

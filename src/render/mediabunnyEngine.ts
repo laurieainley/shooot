@@ -22,6 +22,7 @@ import { tightenOverlays } from './tightOverlays'
 import { encodeReplayAudio } from './replayAudio'
 import { makeSilentAudio, type SilentAudio } from './silentAudio'
 import { markProgressLost } from './lostProgress'
+import { progressLost } from './lostProgress'
 import { type JobKind, canJournal, claimJournal, settleFailedJournal, discardJob, loadResumableJob, openUnit, saveJob, withTarget, type JobState, type UnitWriter } from './renderJob'
 import type { Cut, CutTiming, GraphicsReport, RenderCard, RenderFn, RenderGraphics, RenderOptions, RenderOverlay, RenderSource } from './types'
 
@@ -86,7 +87,7 @@ export async function prepareReel(cuts: Cut[], sources: RenderSource[], opts: Re
 }
 
 /** Only a failure that can come from graphics is worth rendering again without them; the output (storage, memory, a picked file) failing would fail the same way. */
-export const isGraphicsFailure = (e: unknown): boolean => !isStorageFull(e) && !(e instanceof OutputTargetError)
+export const isGraphicsFailure = (e: unknown): boolean => !isStorageFull(e) && !(e instanceof OutputTargetError) && !progressLost(e)
 
 async function renderGraphicsFirst(cuts: Cut[], sources: RenderSource[], opts: RenderOptions, diag: RenderDiagnostics): Promise<File | Blob> {
     // Replay crops are drawn by the graphics session too: they make the render a graphics render even without any graphics.
